@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.6
 
 - openGym 1.4.6 ([what's new](https://github.com/DuarteSantos8/openGym/releases/tag/v1.4.6)).
 
