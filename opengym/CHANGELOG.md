@@ -8,6 +8,10 @@
 - `/mcp` is the one openGym route reachable without Home Assistant's sign-in: it authenticates every
   request with its own scoped token. The rest of the add-on keeps the direct-access-off default.
 
+## 0.1.6
+
+- openGym 1.4.6 ([what's new](https://github.com/DuarteSantos8/openGym/releases/tag/v1.4.6)).
+
 ## 0.1.5
 
 - openGym 1.4.5 ([what's new](https://github.com/DuarteSantos8/openGym/releases/tag/v1.4.5)).
