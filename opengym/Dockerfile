@@ -31,9 +31,9 @@ RUN for name in $(grep -o '\${[A-Z_][A-Z0-9_]*}' /etc/nginx/templates/default.co
 # it itself as a loopback process (the entrypoint) and the gateway proxies /mcp to it, so this
 # adds no container of its own. It imports the app's own training helpers (frontend/src/lib and
 # api/coach/core), which is why upstream publishes it as an image and not a folder.
-FROM ghcr.io/duartesantos8/opengym-mcp:1.4.5@sha256:f1f1a48ac79f8c7ea762ca30770764ec961e7c6901b28dd97dff47170f8af5c9 AS mcp
+FROM ghcr.io/duartesantos8/opengym-mcp:1.4.6@sha256:ecc1f9048aabd508b1bb41c0a64deb26da24583c50dc9777f6def04352cd1287 AS mcp
 
-FROM ghcr.io/duartesantos8/opengym-api:1.4.5@sha256:397c83e9ac33a413bc8f21e66b2e55038100fc7f9da900d80be28b30fbb12ea8
+FROM ghcr.io/duartesantos8/opengym-api:1.4.6@sha256:1913df42d97a3187a02281359b4b8b4835c844ea0f6665cb17cca07e74ec7f00
 
 # Passed by the Supervisor. "dev" marks a hand build.
 ARG BUILD_VERSION=dev
