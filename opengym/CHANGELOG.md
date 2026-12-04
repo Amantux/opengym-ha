@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.7
 
 - MCP: openGym's MCP-over-HTTPS server now runs in the add-on, so an AI assistant can read your
   training and, with a token that allows it, log a workout you describe. Make a token under
