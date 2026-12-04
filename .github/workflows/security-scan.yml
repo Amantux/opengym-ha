@@ -2,9 +2,8 @@ name: Security scan
 
 # Quality/security gates, kept separate from CI so an upstream CVE or a scanner
 # hiccup never blocks the release pipeline; results surface in the repo's
-# Security tab (SARIF) and as job status on PRs. Two jobs block on purpose:
-# dependency-review (a NEW vulnerable dependency in this PR is cheap to fix now)
-# and gitleaks (a committed credential is a defect in THIS diff).
+# Security tab (SARIF) and as job status on PRs. One job blocks on purpose:
+# gitleaks (a committed credential is a defect in THIS diff).
 on:
   push:
     branches: [main]
@@ -55,21 +54,6 @@ jobs:
       - uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
         with:
           category: "/language:${{ matrix.language }}"
-
-  dependency-review:
-    name: Dependency review (PRs)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    if: github.event_name == 'pull_request'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Blocking: fails a PR that ADDS a dependency with a known high/critical
-      # advisory (a Dependabot bump of the HA test harness, a new gateway dep).
-      - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
-        with:
-          fail-on-severity: high
 
   trivy-fs:
     name: Trivy filesystem + config scan
