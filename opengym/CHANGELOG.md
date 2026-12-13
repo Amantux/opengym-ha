@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- openGym 1.4.7 ([what's new](https://github.com/DuarteSantos8/openGym/releases/tag/v1.4.7)).
+
 ## 0.1.7
 
 - MCP: openGym's MCP-over-HTTPS server now runs in the add-on, so an AI assistant can read your

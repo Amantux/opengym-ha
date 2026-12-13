@@ -17,7 +17,7 @@
 
 # Only a source of files (the built SPA, the exercise media, upstream's nginx server
 # template); none of its runtime is used...
-FROM ghcr.io/duartesantos8/opengym-web:1.4.6@sha256:0090133859add25df7e53d707176071d10654bac4611ab57924430b76f6b0d53 AS web
+FROM ghcr.io/duartesantos8/opengym-web:1.4.7@sha256:082c6734871eed56d9f870cc6184d7bbf40e0e790cf2d151912bf0139f6ea681 AS web
 # ...and of the defaults its ENV gives that template's ${NAME} variables, which no file holds
 # (openGym 1.4.2's Content-Security-Policy is one): a NAME=value line for each variable the
 # template uses and this image declares. The entrypoint renders the template with them. In /tmp:
@@ -31,9 +31,9 @@ RUN for name in $(grep -o '\${[A-Z_][A-Z0-9_]*}' /etc/nginx/templates/default.co
 # it itself as a loopback process (the entrypoint) and the gateway proxies /mcp to it, so this
 # adds no container of its own. It imports the app's own training helpers (frontend/src/lib and
 # api/coach/core), which is why upstream publishes it as an image and not a folder.
-FROM ghcr.io/duartesantos8/opengym-mcp:1.4.6@sha256:ecc1f9048aabd508b1bb41c0a64deb26da24583c50dc9777f6def04352cd1287 AS mcp
+FROM ghcr.io/duartesantos8/opengym-mcp:1.4.7@sha256:866898bef0fef128bfbb3e469188f9bacd6e66c71e657354c322acf22ff0d7a3 AS mcp
 
-FROM ghcr.io/duartesantos8/opengym-api:1.4.6@sha256:1913df42d97a3187a02281359b4b8b4835c844ea0f6665cb17cca07e74ec7f00
+FROM ghcr.io/duartesantos8/opengym-api:1.4.7@sha256:8f66d869af24b6c41cdb847f4ade24a42eae0d415389a6e2a51e9899fd2f4056
 
 # Passed by the Supervisor. "dev" marks a hand build.
 ARG BUILD_VERSION=dev
@@ -45,7 +45,7 @@ LABEL io.hass.version="${BUILD_VERSION}" \
 
 # Reported by the gateway's /ha/v1/health (contract §3, §10).
 ENV OPENGYM_HA_VERSION=${BUILD_VERSION} \
-    OPENGYM_VERSION=1.4.6
+    OPENGYM_VERSION=1.4.7
 
 COPY patches/ /tmp/opengym-patches/
 
