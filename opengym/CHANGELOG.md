@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.8
 
 - openGym 1.4.7 ([what's new](https://github.com/DuarteSantos8/openGym/releases/tag/v1.4.7)).
 
