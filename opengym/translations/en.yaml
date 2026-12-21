@@ -36,3 +36,11 @@ configuration:
       Assistant, then restart Home Assistant to load it. Leave it off if you
       use HACS; a copy installed with HACS or by hand is never changed.
       Turning it off later removes nothing.
+  assistant_token:
+    name: Assistant token
+    description: >-
+      An openGym API token (ogt_...) for Home Assistant's Model Context
+      Protocol integration, which can only be given a web address. The add-on
+      log then shows a secret link to add there. Anyone who has the link can do
+      what the token allows, so tick only what the assistant needs. Blank = no
+      link.

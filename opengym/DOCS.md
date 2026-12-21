@@ -50,6 +50,7 @@ All options are optional. With the defaults, openGym works from the sidebar and 
 | `allow_guest` | off | Show **Continue without account**. A guest's data stays in that one browser: no sync, no backup. |
 | `default_lang` | blank | Language the sign-in screen and new profiles start in, such as `de` or `pt-BR`. Blank = each browser's own language. |
 | `install_integration` | off | Install the openGym integration that comes with the add-on into Home Assistant. See [Installing the integration](#installing-the-integration). |
+| `assistant_token` | blank | An openGym API token for Home Assistant's MCP integration. See [Home Assistant's own assistant](#home-assistants-own-assistant). |
 
 If an option is invalid (for example an `external_url` with a path in it), the add-on refuses
 to start and its log lists every problem at once. Fix them and start it again.
@@ -73,8 +74,9 @@ Things to know:
 - **Passkeys need https and are tied to that host name.** Choose it before people register:
   changing `external_url` later stops every passkey made for the old address from working.
 - Without `external_url`, port 8099 refuses everything except Home Assistant itself and the MCP
-  endpoint (`/mcp`, see [MCP](#mcp-ai-assistants)) — which authenticates every request with its
-  own token — even when the port is mapped. This stops other devices on your network from
+  endpoint (`/mcp`, see [MCP](#mcp-ai-assistants)), which authenticates every request with its
+  own token, and the secret [assistant link](#home-assistants-own-assistant) when you set one up —
+  even when the port is mapped. This stops other devices on your network from
   creating profiles.
 - In your proxy, let at least 5 MB through on `/api/` (openGym syncs a whole workout history in
   one request) and 48 MB on `/api/media/` (photos and videos of your own exercises). Do not add
@@ -179,6 +181,60 @@ Assistant can log weight for them: opening the app alone does not create their d
 **`opengym.get_summary`** returns every profile's body weight, last workout, workout counts and
 today's routine (or just one, with `profile`). Use it in a script with `response_variable`.
 
+**`opengym.get_gyms`** returns each profile's gyms (openGym's equipment profiles, under
+**Settings → Equipment**): which is active, and each one's equipment, machines, plates,
+dumbbells, bars and machine stacks. It needs a `response_variable`.
+
+**`opengym.set_gym`** makes a gym the active one, as picking it in openGym does: its plates,
+dumbbells, bars and stacks are loaded with it.
+
+| Field | |
+| --- | --- |
+| `gym` | The gym's id, or its exact name (not case-sensitive). |
+| `profile` | The profile's id or name. May be left out when there is only one profile. |
+
+openGym and its AI Coach limit exercises to the active gym's **equipment** only while the
+equipment filter is on (`equip_filter_on` in both responses). `set_gym` does not turn it on or
+off. An openGym app that is open picks the switch up the next time it syncs.
+
+### Let Home Assistant's assistants see and switch gyms
+
+Assistants use scripts, not actions. Add these two, then expose them under **Settings → Voice
+assistants → Expose**. The `description` is what the assistant reads.
+
+```yaml
+script:
+  opengym_get_gyms:
+    alias: "openGym: list my gyms"
+    description: >-
+      Lists the openGym gyms, which one is active, and the equipment, machines and weights at
+      each. Call this before planning a workout.
+    sequence:
+      - action: opengym.get_gyms
+        response_variable: gyms
+      - stop: done
+        response_variable: gyms
+  opengym_set_gym:
+    alias: "openGym: set my gym"
+    description: Switches the active openGym gym, by name, to where the user is training.
+    fields:
+      gym:
+        description: The gym's name
+        required: true
+        selector:
+          text:
+    sequence:
+      - action: opengym.set_gym
+        data:
+          gym: "{{ gym }}"
+        response_variable: result
+      - stop: done
+        response_variable: result
+```
+
+With more than one profile, add `profile:` to both actions' data. The same actions work in
+automations, for example `opengym.set_gym` when your phone arrives at a zone.
+
 ### Event
 
 **`opengym_workout_completed`** fires when a profile logs a new workout, within about a minute.
@@ -271,6 +327,27 @@ authenticates every request with its own scoped token. It holds no data and no s
 openGym's own UI and API are unaffected by it. Everything the tools return is sent to whichever AI
 provider the assistant uses.
 
+### Home Assistant's own assistant
+
+Home Assistant's **Model Context Protocol** integration (which gives its conversation agents
+openGym's tools) can only be given a web address, with no header for the token. For it:
+
+1. In openGym, make an API token as above, with only what the assistant needs.
+2. Paste it into the add-on's `assistant_token` option, save, and restart the add-on.
+3. The add-on log shows `assistant link (keep it secret): http://…:8099/mcp/ha/…`.
+4. In Home Assistant, **Settings → Devices & services → Add integration → Model Context
+   Protocol**, and paste that address. Then select openGym's tools in your conversation agent's
+   settings.
+
+**The link is a password.** Anyone who has it and can reach the add-on from Home Assistant's
+host or a published port 8099 can do everything the token allows, without any other sign-in. It
+appears in the add-on log, is stored in Home Assistant's configuration, and can appear in Home
+Assistant's log if it cannot connect. It works for one
+profile: the token's. To stop it, clear the option (or revoke the token in openGym) and restart.
+
+openGym's MCP tools cover training, plans and body weight; for gyms use the
+[scripts](#let-home-assistants-assistants-see-and-switch-gyms).
+
 ## Updates
 
 Each new openGym release reaches this add-on on its own. Within the hour, the add-on's
@@ -289,7 +366,7 @@ include:
 - `/data/opengym`: every profile, passkey and workout history, the admin's activity log
   (sign-in times), the AI Coach settings, and photos and videos of your own exercises
   (`uploads/`, usually the largest part).
-- `/data/gateway`: the token the Home Assistant integration uses.
+- `/data/gateway`: the token the Home Assistant integration uses, and the assistant link's key.
 
 Backups are taken while openGym keeps running. A backup holds everyone's training data and
 sign-in history, so keep it somewhere you trust. Each person can also export their own data from

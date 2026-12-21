@@ -23,17 +23,22 @@ SCAN_INTERVAL = timedelta(seconds=60)
 
 PATH_SUMMARY = "/ha/v1/summary"
 PATH_BODYWEIGHT = "/ha/v1/profiles/{profile_id}/bodyweight"
+PATH_GYMS = "/ha/v1/profiles/{profile_id}/gyms"
+PATH_GYM = "/ha/v1/profiles/{profile_id}/gym"
 
 EVENT_WORKOUT_COMPLETED = "opengym_workout_completed"
 
 SERVICE_LOG_BODY_WEIGHT = "log_body_weight"
 SERVICE_GET_SUMMARY = "get_summary"
+SERVICE_GET_GYMS = "get_gyms"
+SERVICE_SET_GYM = "set_gym"
 
 ATTR_PROFILE = "profile"
 ATTR_WEIGHT = "weight"
 ATTR_UNIT = "unit"
 ATTR_DATE = "date"
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
+ATTR_GYM = "gym"
 
 UNIT_KG = "kg"
 UNIT_LB = "lb"

@@ -59,6 +59,7 @@ options:
   allow_guest: false
   default_lang: ""
   install_integration: false
+  assistant_token: ""
 schema:
   # Leave blank unless you reach openGym directly through your own https reverse proxy, e.g.
   # https://gym.example.com (just the address: no path, query or user name). Blank means
@@ -85,3 +86,8 @@ schema:
   # HACS. A copy made this way is updated with the add-on; turning this off later removes
   # nothing.
   install_integration: bool
+  # An openGym API token (ogt_..., Settings -> Integrations -> API tokens) for an assistant that
+  # can only be given a web address, such as Home Assistant's Model Context Protocol
+  # integration. When set, the log shows a secret link at start; anyone on the host or a
+  # published port who has that link can do what the token allows. Blank = no link.
+  assistant_token: "password?"

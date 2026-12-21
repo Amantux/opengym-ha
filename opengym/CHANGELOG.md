@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Gyms in Home Assistant: the new `opengym.get_gyms` and `opengym.set_gym` actions show each
+  profile's gyms and equipment and switch the active one, as picking it in openGym does. Use them
+  from scripts so Home Assistant's assistants can plan for where you are.
+- New optional **Assistant token** option: a secret link to openGym's MCP server for Home
+  Assistant's Model Context Protocol integration, which can only be given a web address.
+
 ## 0.1.8
 
 - openGym 1.4.7 ([what's new](https://github.com/DuarteSantos8/openGym/releases/tag/v1.4.7)).

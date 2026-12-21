@@ -20,7 +20,8 @@ export const NOT_RESPONDING = { error: 'openGym is not responding' };
 export const LENGTH_MISMATCH = { error: 'the upload was not the size it said it was' };
 
 /**
- * Forward `req` to `target` (a URL) with `headers` (and `method`, the request's own by default),
+ * Forward `req` to `target` (a URL) with `headers` (and `method` and `path`, the request's own
+ * by default),
  * and stream the answer back.
  * `rewriteResponseHeaders(headers)` may adjust the upstream response headers in place.
  * `bodyLength`, for a body that arrives chunked: send it upstream with that Content-Length
@@ -29,7 +30,7 @@ export const LENGTH_MISMATCH = { error: 'the upload was not the size it said it 
  * complete request of the wrong size; either way the client gets a 400 and the upstream
  * request is aborted.
  */
-export function proxyRequest(req, res, { target, method = req.method, headers, bodyLength, rewriteResponseHeaders = null, log = console }) {
+export function proxyRequest(req, res, { target, method = req.method, path = req.url, headers, bodyLength, rewriteResponseHeaders = null, log = console }) {
   // The client can be gone already (it hung up while the gateway was minting its session); its
   // close events have fired, so an upstream request started now would never be cancelled.
   if (req.socket?.destroyed) return;
@@ -50,7 +51,7 @@ export function proxyRequest(req, res, { target, method = req.method, headers, b
     hostname: target.hostname,
     port: target.port,
     method,
-    path: req.url,
+    path,
     headers,
   });
 

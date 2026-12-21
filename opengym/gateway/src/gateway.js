@@ -4,21 +4,27 @@
 //   /ha/v1/*            -> the integration API (Bearer integration token), for every peer
 //   /mcp                -> the MCP-over-HTTPS server (token per request), for every peer
 //   ingress peer        -> session for the HA user, then nginx, with framing allowed for HA
+//   /mcp/ha/<key>       -> the same MCP server with the assistant_token added (§6.2), host peer
 //   any other peer      -> nginx untouched when direct access is on, else 403
 import http from 'node:http';
 import { callApi, ApiUnavailable } from './api.js';
-import { logBodyWeight } from './bodyweight.js';
+import { logBodyWeight, UNKNOWN_PROFILE } from './bodyweight.js';
+import { describeGyms, GYMS_UNAVAILABLE, setGym } from './gyms.js';
 import { InternalUnavailable } from './internal.js';
 import { addSessionCookie, ingressMethod, LENGTH_HEADER, METHOD_HEADER, rewriteIngressResponse, tunnelledLength, shouldDropOrigin, stripSessionCookies, utf8FromHeader } from './ingress.js';
 import { BadRequest, readJsonBody, sendJson } from './json.js';
 import { NOT_RESPONDING, proxyRequest, withoutHopByHop } from './proxy.js';
 import { buildSummary, createStateReader } from './summary.js';
-import { bearerMatches } from './token.js';
+import { bearerMatches, secretMatches } from './token.js';
 
 // The Supervisor's ingress proxy. Exactly this address, not the hassio /23: the network's
 // gateway (.1) is inside that range and is what host-published ports arrive from, so a range
 // check would trust forged identity headers from the LAN. Deliberately not configurable.
 export const INGRESS_PEER = '172.30.32.2';
+
+// The hassio network's gateway: the peer of a connection from Home Assistant itself (which runs
+// on the host network). Published host ports arrive from it too, so it proves nothing alone.
+export const HOST_PEER = '172.30.32.1';
 
 /** The TCP peer of the request, IPv4-mapped IPv6 shown as plain IPv4. */
 export function socketPeer(req) {
@@ -33,6 +39,8 @@ export const DIRECT_OFF = { error: "Direct access is turned off. Open openGym fr
 // reach it on 8099 while direct access stays off, which is exactly how upstream serves it. The
 // app's own routes (/api, the UI) are unaffected and keep the direct-access rule.
 export const MCP_PATH = '/mcp';
+// For an assistant that can only be given a URL (Home Assistant's MCP client).
+export const LINK_PREFIX = '/mcp/ha/';
 const UNAUTHORIZED = { error: 'unauthorized' };
 const NOT_FOUND = { error: 'not found' };
 
@@ -58,12 +66,59 @@ export function forwardHeaders(req, peer) {
 
 /**
  * The request handler. `config`: { directAccess, webUrl, apiUrl, integrationToken, version,
- * opengymVersion, dataDir, envTz }. `internal`: createInternalClient(). `effectiveRoutineId`:
- * upstream queue.js. `peerOf` is injectable for tests only; production uses the socket.
+ * opengymVersion, dataDir, envTz, assistantToken, linkKey }. `internal`: createInternalClient(). `effectiveRoutineId`:
+ * upstream queue.js. `gymLib`: async () => gyms.js loadGymLib(), or null when it cannot be
+ * loaded. `peerOf` is injectable for tests only; production uses the socket.
  */
-export function createGateway({ config, internal, effectiveRoutineId, peerOf = socketPeer, log = console, now = () => Date.now() }) {
+export function createGateway({ config, internal, effectiveRoutineId, gymLib = async () => null, peerOf = socketPeer, log = console, now = () => Date.now() }) {
   const web = new URL(config.webUrl);
   const reader = createStateReader(config.dataDir);
+
+  // /mcp/ha/<key>: the only place the assistant token is ever added to a request.
+  function assistantLink(req, res, pathname) {
+    const peer = peerOf(req);
+    const open = config.assistantToken && peer === HOST_PEER && secretMatches(pathname.slice(LINK_PREFIX.length), config.linkKey);
+    if (!open) return sendJson(res, 404, NOT_FOUND);
+    // The MCP server is stateless: there is no GET stream and no session to delete.
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      return sendJson(res, 405, { error: 'POST only' });
+    }
+    const headers = forwardHeaders(req, peer);
+    delete headers.cookie;
+    headers.authorization = `Bearer ${config.assistantToken}`;
+    // The upstream path is fixed, so the key never reaches nginx or its logs.
+    proxyRequest(req, res, { target: web, path: MCP_PATH, headers, log });
+  }
+
+  // The id in an /ha/v1/profiles/{id}/... path, or null when it does not decode.
+  const decodeId = raw => { try { return decodeURIComponent(raw); } catch { return null; } };
+
+  async function readBody(req, res) {
+    try { return { body: await readJsonBody(req) }; } catch (err) {
+      if (!(err instanceof BadRequest)) throw err;
+      sendJson(res, 400, { error: err.message });
+      return null;
+    }
+  }
+
+  async function gymRoute(req, res, profileId, route) {
+    if (profileId === null) return sendJson(res, 404, UNKNOWN_PROFILE);
+    const lib = await gymLib();
+    if (!lib) return sendJson(res, 502, GYMS_UNAVAILABLE);
+    if (route === 'gym') {
+      const read = await readBody(req, res);
+      if (!read) return;
+      const out = await setGym({ profileId, body: read.body, internal, apiUrl: config.apiUrl, lib, now });
+      return sendJson(res, out.status, out.body);
+    }
+    // Read from disk, like the summary: GET /api/data would record a sync for this profile.
+    const users = await internal.users();
+    if (!users.some(u => u.id === profileId && !u.disabled)) return sendJson(res, 404, UNKNOWN_PROFILE);
+    const state = await reader.read(profileId); // null: none yet; a symbol: unreadable
+    if (typeof state === 'symbol') return sendJson(res, 502, NOT_RESPONDING);
+    return sendJson(res, 200, { profile_id: profileId, ...describeGyms(state, lib) });
+  }
 
   async function health(req, res) {
     try {
@@ -91,16 +146,15 @@ export function createGateway({ config, internal, effectiveRoutineId, peerOf = s
         const users = await internal.users();
         return sendJson(res, 200, await buildSummary(users, { reader, now: now(), envTz: config.envTz, effectiveRoutineId }));
       }
+      const g = /^\/ha\/v1\/profiles\/([^/]+)\/(gyms|gym)$/.exec(pathname);
+      if (g && req.method === (g[2] === 'gym' ? 'POST' : 'GET')) return await gymRoute(req, res, decodeId(g[1]), g[2]);
       const m = /^\/ha\/v1\/profiles\/([^/]+)\/bodyweight$/.exec(pathname);
       if (m && req.method === 'POST') {
-        let profileId;
-        try { profileId = decodeURIComponent(m[1]); } catch { return sendJson(res, 404, { error: 'unknown profile' }); }
-        let body;
-        try { body = await readJsonBody(req); } catch (err) {
-          if (err instanceof BadRequest) return sendJson(res, 400, { error: err.message });
-          throw err;
-        }
-        const out = await logBodyWeight({ profileId, body, internal, apiUrl: config.apiUrl, now, envTz: config.envTz });
+        const profileId = decodeId(m[1]);
+        if (profileId === null) return sendJson(res, 404, UNKNOWN_PROFILE);
+        const read = await readBody(req, res);
+        if (!read) return;
+        const out = await logBodyWeight({ profileId, body: read.body, internal, apiUrl: config.apiUrl, now, envTz: config.envTz });
         return sendJson(res, out.status, out.body);
       }
       return sendJson(res, 404, NOT_FOUND);
@@ -155,6 +209,7 @@ export function createGateway({ config, internal, effectiveRoutineId, peerOf = s
       const pathname = (req.url || '/').split('?')[0];
       if (pathname === '/healthz') return await health(req, res);
       if (pathname === '/ha/v1' || pathname.startsWith('/ha/v1/')) return await integration(req, res, pathname);
+      if (pathname.startsWith(LINK_PREFIX)) return assistantLink(req, res, pathname);
       const peer = peerOf(req);
       if (peer === INGRESS_PEER) return await ingress(req, res, pathname, peer);
       // Not ingress. /mcp authenticates each request with its own scoped token, so it is served
