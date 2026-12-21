@@ -75,6 +75,7 @@ The gateway **overwrites** `X-Forwarded-For` and `X-Real-IP` with the socket pee
 | `/opt/opengym-mcp/` | the MCP-over-HTTPS server and what it imports, in upstream's own layout (`mcp/`, `frontend/`, `api/`) copied whole from the mcp image; run as `app`, read-only |
 | `/usr/share/nginx/html/` | upstream SPA + `exercise-media/` (copied from the web image) |
 | `/usr/share/nginx/html/ha-ingress.js` | the gateway's page-side upload script (`gateway/web/`), loaded first by `index.html` (§6 step 6) |
+| `/usr/share/nginx/html/ha-coach.js` | the Coach button (`gateway/web/`), loaded by `index.html` after `ha-ingress.js` (§6.4) |
 | `/opt/opengym/integration/opengym/` | root-owned copy of `custom_components/opengym` minus `tests/` and byte-code; kept identical by `tools/sync_integration.py`, enforced by `tools/addon_lint.py` |
 | `/homeassistant/` | HA's configuration folder: `config.yaml` `map: [{type: homeassistant_config, read_only: false, path: /homeassistant}]`. Mounted whenever the add-on is installed; reachable only from the `opengym` parent profile (the installer), never from `//app` |
 | `/homeassistant/custom_components/opengym/.installed-by-opengym-addon` | the installer's marker: the version it installed, then the sha256 of the `manifest.json` it installed |
@@ -323,6 +324,21 @@ retried every 30 s until there is one:
 - **Off:** only if the Coach still points here: remove the key and put the remembered provider,
   enabled, address and model back (upstream cannot clear an address that was never set).
 
+### 6.4 The Coach button (`gateway/web/ha-coach.js`)
+
+Page-side only: no gateway route, no new data. Active only under `/api/hassio_ingress/<token>/`.
+It shows a button when `GET api/config` says `coach.enabled` and `modules.coach` is not `false` in
+the saved state (`localStorage` `gym_state_v1`), on the screens with `#tabbar` it lists, and on the
+running workout (`.whdr`). Outside a workout it sets `location.hash = '#/coach'` (from
+`#/plan/r/<id>` it also fills the empty composer, without sending). In a workout it clicks
+upstream's own controls: the exercise's ⋯ (`.exhd` / `.focus-card-header`, `data-icon="more"`),
+then the menu item with `data-icon="sparkles"`, or in Focus `data-icon="swap"` and `.picker-coach`.
+Whenever something is missing, it opens the chat instead.
+
+These are upstream's internals, and **nothing checks them on an upstream sync**, on purpose: a
+moved selector degrades the button (chat only, or hidden) and must not block a release. To check
+after a sync, tap it in a workout.
+
 ## 7. Integration API (`/ha/v1`)
 
 Auth: `Authorization: Bearer <integration token>` compared in constant time; missing/wrong →
@@ -515,7 +531,8 @@ Add-on version starts at `0.1.0`; `opengym/config.yaml` `version` ==
 `opengym/integration/opengym/manifest.json` `version` (CI-asserted; the auto-bump writes all of
 them and the changelog). Every Supervisor passes
 `BUILD_VERSION` and `BUILD_ARCH`; the Dockerfile exports `BUILD_VERSION` as
-`OPENGYM_HA_VERSION` and appends it to `ha-ingress.js?v=` so browsers fetch a new copy.
+`OPENGYM_HA_VERSION` and appends it to `ha-ingress.js?v=` and `ha-coach.js?v=` so browsers fetch a
+new copy.
 
 ## 11. Decisions recorded
 
