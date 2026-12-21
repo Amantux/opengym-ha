@@ -7,3 +7,6 @@
 # Venv only (the repo's .venv-ha), never a system interpreter: the harness pins
 # its own dependency set and will happily downgrade whatever else lives there.
 pytest-homeassistant-custom-component==0.13.371
+# habluetooth 10 dropped util.recover_adapter, which this harness patches.
+habluetooth==7.1.2
+bleak==3.0.2
