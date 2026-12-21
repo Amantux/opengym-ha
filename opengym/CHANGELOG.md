@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Gyms in Home Assistant: the new `opengym.get_gyms` and `opengym.set_gym` actions show each
   profile's gyms and equipment and switch the active one, as picking it in openGym does. Use them
