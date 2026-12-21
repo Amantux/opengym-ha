@@ -1,4 +1,4 @@
-"""opengym.log_body_weight and opengym.get_summary.
+"""opengym.log_body_weight, get_summary, get_gyms and set_gym.
 
 Registered once in async_setup (they outlive any single entry). Every error a
 caller sees is one of our translated messages; a gateway response body is
@@ -25,12 +25,15 @@ from homeassistant.util import dt as dt_util
 from .const import (
     ATTR_CONFIG_ENTRY_ID,
     ATTR_DATE,
+    ATTR_GYM,
     ATTR_PROFILE,
     ATTR_UNIT,
     ATTR_WEIGHT,
     DOMAIN,
+    SERVICE_GET_GYMS,
     SERVICE_GET_SUMMARY,
     SERVICE_LOG_BODY_WEIGHT,
+    SERVICE_SET_GYM,
     UNIT_KG,
     UNIT_LB,
 )
@@ -57,6 +60,15 @@ LOG_BODY_WEIGHT_SCHEMA = vol.Schema(
 )
 GET_SUMMARY_SCHEMA = vol.Schema(
     {
+        vol.Optional(ATTR_PROFILE): cv.string,
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+    }
+)
+
+GET_GYMS_SCHEMA = GET_SUMMARY_SCHEMA
+SET_GYM_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_GYM): cv.string,
         vol.Optional(ATTR_PROFILE): cv.string,
         vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
     }
@@ -183,6 +195,81 @@ async def _async_get_summary(hass: HomeAssistant, call: ServiceCall) -> ServiceR
     return {"profiles": profiles}
 
 
+def resolve_gym(gyms: list[dict[str, Any]], ident: str) -> dict[str, Any]:
+    """Exact id, else a unique case-insensitive name, as for profiles."""
+    ident = ident.strip()
+    wanted = ident.casefold()
+    matches = [g for g in gyms if g.get("id") == ident] or [
+        g for g in gyms if str(g.get("name") or "").casefold() == wanted
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        _error(
+            "ambiguous_gym",
+            ServiceValidationError,
+            gym=ident,
+            candidates=", ".join(_label(g) for g in matches),
+        )
+    _error(
+        "unknown_gym",
+        ServiceValidationError,
+        gym=ident,
+        candidates=", ".join(str(g.get("name")) for g in gyms) or "-",
+    )
+
+
+async def _async_gyms_of(coordinator: OpenGymCoordinator, profile: dict[str, Any]) -> dict[str, Any]:
+    """One profile's gyms, asked for now (they are not part of the poll)."""
+    try:
+        return await coordinator.client.async_get_gyms(profile["id"])
+    except OpenGymError as err:
+        _raise_for_write_error(err, str(profile.get("name") or profile["id"]))
+
+
+async def _async_get_gyms(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse:
+    coordinator = _coordinator(hass, call)
+    profiles = list(coordinator.data.values())
+    if ATTR_PROFILE in call.data:
+        profiles = [resolve_profile(coordinator.data, call.data[ATTR_PROFILE])]
+    result = []
+    for profile in profiles:
+        data = await _async_gyms_of(coordinator, profile)
+        keys = ("unit", "active_gym_id", "equip_filter_on", "gyms")
+        result.append(
+            {"profile_id": profile["id"], "profile_name": profile.get("name")}
+            | {key: data.get(key) for key in keys}
+        )
+    return {"profiles": result}
+
+
+async def _async_set_gym(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse:
+    coordinator = _coordinator(hass, call)
+    if ATTR_PROFILE in call.data:
+        profile = resolve_profile(coordinator.data, call.data[ATTR_PROFILE])
+    elif len(coordinator.data) == 1:
+        [profile] = coordinator.data.values()
+    else:
+        _error(
+            "profile_required",
+            ServiceValidationError,
+            candidates=", ".join(sorted(_label(p) for p in coordinator.data.values())) or "-",
+        )
+    name = str(profile.get("name") or profile["id"])
+    gym = resolve_gym((await _async_gyms_of(coordinator, profile))["gyms"], call.data[ATTR_GYM])
+    try:
+        result = await coordinator.client.async_set_gym(profile["id"], gym["id"])
+    except OpenGymError as err:
+        if isinstance(err, OpenGymResponseError) and err.status == 409:
+            _error("gym_conflict", profile=name)
+        _raise_for_write_error(err, name)
+    if not call.return_response:
+        return None
+    return {"profile_id": profile["id"], "profile_name": name} | {
+        key: result.get(key) for key in ("changed", "active_gym", "equip_filter_on")
+    }
+
+
 @callback
 def async_setup_services(hass: HomeAssistant) -> None:
     async def log_body_weight(call: ServiceCall) -> ServiceResponse:
@@ -191,6 +278,26 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def get_summary(call: ServiceCall) -> ServiceResponse:
         return await _async_get_summary(hass, call)
 
+    async def get_gyms(call: ServiceCall) -> ServiceResponse:
+        return await _async_get_gyms(hass, call)
+
+    async def set_gym(call: ServiceCall) -> ServiceResponse:
+        return await _async_set_gym(hass, call)
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_GYMS,
+        get_gyms,
+        schema=GET_GYMS_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_GYM,
+        set_gym,
+        schema=SET_GYM_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
     hass.services.async_register(
         DOMAIN,
         SERVICE_LOG_BODY_WEIGHT,

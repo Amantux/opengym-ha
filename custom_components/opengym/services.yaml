@@ -31,6 +31,33 @@ log_body_weight:
         config_entry:
           integration: opengym
 
+get_gyms:
+  fields:
+    profile:
+      example: Alex
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: opengym
+
+set_gym:
+  fields:
+    gym:
+      required: true
+      example: Home
+      selector:
+        text:
+    profile:
+      example: Alex
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: opengym
+
 get_summary:
   fields:
     profile:

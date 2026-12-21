@@ -66,7 +66,7 @@ async def test_documented_services_match_registered_services(hass, aioclient_moc
         documented = set(yaml.safe_load(fh))
     registered = set(hass.services.async_services().get(DOMAIN, {}))
 
-    assert documented == registered == {"log_body_weight", "get_summary"}
+    assert documented == registered == {"log_body_weight", "get_summary", "get_gyms", "set_gym"}
 
 
 def test_translations_mirror_strings_json():

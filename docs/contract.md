@@ -66,6 +66,7 @@ The gateway **overwrites** `X-Forwarded-For` and `X-Real-IP` with the socket pee
 | `/data/options.json` | Supervisor-written add-on options (read **only** by `gateway/src/options.js`) |
 | `/data/opengym/` | upstream `DATA_DIR`: `db.json`, `secret`, `state-<uid>.json`, `vapid.json`, `audit.log`, `uploads/` |
 | `/data/gateway/integration_token` | integration token, mode 0600, created once by the gateway at startup, never logged |
+| `/data/gateway/mcp_link_key` | the assistant link's key (§6.2), mode 0600, created the first time `assistant_token` is set |
 | `/run/opengym/internal.sock` | api internal listener (§5); `/run/opengym` created 0700 `app:app` by the entrypoint |
 | `/app/` | upstream api (patched at build) — `queue.js` etc. importable from here |
 | `/opt/gateway/` | gateway package (`src/`, no `node_modules` needed — zero deps) |
@@ -113,6 +114,7 @@ does not have.
 `UPSTREAM_WEB_URL=http://127.0.0.1:8080` `UPSTREAM_API_DIR=/app`
 `HA_INTERNAL_SOCKET=/run/opengym/internal.sock` `OPENGYM_HA_VERSION=<add-on version>`
 `OPENGYM_VERSION=<the pinned upstream release>`
+`UPSTREAM_LIB_DIR` (default `/opt/opengym-mcp/frontend/src/lib`, not set by the entrypoint)
 
 The gateway never reads `db.json` or `secret`: users and sessions come from upstream's own
 in-memory state over the internal socket, so `sv` bumps ("sign out everywhere"), disables and
@@ -141,6 +143,11 @@ without the marker (HACS, by hand); refuses a symlinked `custom_components`, `op
 swaps by two renames through `.opengym-addon-new` / `.opengym-addon-old`; one log line per
 outcome; always exits 0. Off: nothing touches `/homeassistant`, and turning it off removes
 nothing.
+
+`assistant_token` (`password?`, default `""`) is **not** a resolved setting: it is a secret, so
+`resolve` never prints it and the shell never sees it. The gateway reads it through
+`readAssistantToken()` in the same module. It must be `ogt_` + 43 `[A-Za-z0-9_-]`; anything else
+logs a warning (never the value) and leaves the link off.
 
 `external_url` validation (at use — this function is the only reader): must parse as a URL,
 protocol `http:` or `https:`, no userinfo, path `""` or `"/"`, no query, no fragment.
@@ -203,7 +210,8 @@ body never reaches nginx unframed and cannot be read as a second request on the 
 connection.
 
 Own routes (all peers): `GET /healthz` (proxies api `/api/health` status + body), `/ha/v1/*` (§7),
-and `POST/GET /mcp` (the MCP-over-HTTPS endpoint, §6.1 — proxied to nginx for **every** peer).
+`POST/GET /mcp` (the MCP-over-HTTPS endpoint, §6.1 — proxied to nginx for **every** peer) and
+`/mcp/ha/*` (the assistant link, §6.2).
 Everything else proxies to nginx. On **every** proxied request: delete all `X-Remote-User-*`
 headers and `X-OpenGym-Method` before forwarding; overwrite `X-Forwarded-For`/`X-Real-IP` with
 the socket peer; drop `CF-Connecting-IP`.
@@ -263,6 +271,24 @@ an assistant reaches it directly on the add-on's address (`http://<add-on hostna
 
 `MCP=on` is set for the api (§3) so Settings → API tokens shows the address and the "use your
 subscription" page. The app's own routes and the UI are untouched by this route.
+
+### 6.2 Assistant link (`/mcp/ha/<key>`)
+
+For an assistant that can only be given a URL: Home Assistant's `mcp` integration (its manual
+setup asks for a URL only; it speaks streamable HTTP, POST, and needs no GET stream). With
+`assistant_token` set, `POST /mcp/ha/<key>` from peer `172.30.32.1` is forwarded to nginx as
+`/mcp` with `Authorization: Bearer <assistant_token>` (the client's own `Authorization` and
+`Cookie` replaced or dropped). `<key>` is 32 random bytes, base64url, from
+`/data/gateway/mcp_link_key`, compared in constant time.
+
+- Everything else under `/mcp/ha/` is `404`: a wrong key, any other peer (ingress included, direct
+  access on or off), or the option unset. Another method with the right key and peer is `405`.
+- The token is added on **no other path**. `/mcp` is unchanged.
+- The peer check alone is not authentication: published host ports also arrive from
+  `172.30.32.1`. The key is the credential.
+- At each start with the option set, the gateway logs
+  `http://<os.hostname()>:8099/mcp/ha/<key>` once. The token is never logged. The key stays the
+  same across restarts; deleting `mcp_link_key` makes a new one.
 
 ## 7. Integration API (`/ha/v1`)
 
@@ -329,6 +355,50 @@ Request `{"weight": 80.2, "unit": "kg" | "lb", "date": "YYYY-MM-DD"?, "measured_
 - `body_weight.measured_at` in the summary is the entry's `t` (when it was last written), not a
   measurement time; the request's `measured_at` only chooses the date when `date` is absent.
 
+### Gyms
+
+A gym is an entry of `S.equipProfiles`; `S.activeEquipId` names the active one. Each keeps its
+own `plates`, `dumbbells`, `barDefaults` and `stackWeights` (all but the last two levels keyed by
+unit), and the top-level fields of the same names are a working copy of the gym `S.invGym` names
+(`?? activeEquipId`). The rules are upstream's `frontend/src/lib/gym-inventory`; the gateway
+imports them (with `sync-merge`, `equipment`, `machine-kinds`, `exercises-data`) from the source
+the mcp image ships, and copies none of them. If they cannot be loaded, both routes are `502`
+and the log says why; the rest of the add-on runs.
+
+### `GET /ha/v1/profiles/{id}/gyms`
+Read from disk like the summary (no pull recorded).
+```json
+{"profile_id": "…", "unit": "kg", "active_gym_id": "eq…", "equip_filter_on": true,
+ "gyms": [{"id": "eq…", "name": "Home", "active": true,
+   "equipment": ["dumbbell", "bench"], "machines": ["leg-press"], "kit": ["Sled"],
+   "plates": [{"weight": 20, "pairs": 4}], "dumbbells": [10, 20], "no_dumbbells": false,
+   "bars": {"olympic barbell": 15},
+   "stack_weights": [{"exercise_id": "…", "exercise": "…", "unit": "kg", "weights": [5, 12]}]}]}
+```
+- `unit` is the profile's; `plates`, `dumbbells` and `bars` are that unit's lists.
+- `equipment` is upstream's `profileEquipment` (older entries read as the app reads them).
+- `plates: null` = no list, openGym's standard set; `[]` = listed sizes, none owned.
+  `dumbbells: null` = no list, any weight. `bars` holds only own weights.
+- A gym with no list of its own yet shows the one in use, which upstream gives it on its next
+  change.
+- `equip_filter_on` is `S.equipFilterOn`: only then does openGym (its Coach included) limit
+  exercises to the active gym's equipment. Plates and dumbbells follow the active gym either way.
+- `404 {"error":"unknown profile"}` for a missing or disabled profile; never synced → empty `gyms`.
+
+### `POST /ha/v1/profiles/{id}/gym`
+Request `{"gym": "<id, or name in any case>"}`.
+- Already `activeEquipId` → `200` with `changed: false`, nothing written.
+- Otherwise, as the app's store does a change: `switchGym` → `syncGymInventory` → `_ts =
+  stampChange` at `max(now, highestStamp + 1)`, then `PUT /api/data` with `stamped: true`,
+  `baseRev`, `baseWid`; `409` re-applies onto the returned state, up to 3 attempts. `stamped`
+  matters: for an unstamped writer upstream puts back fields that writer left out, which would
+  restore the previous gym's bars when the new gym uses the built-in ones.
+- It does not touch `equipFilterOn`. A workout running on a device is device-local and is not
+  re-rounded.
+- `200 {"profile_id", "changed", "active_gym": {"id","name"}, "equip_filter_on", "rev"}`;
+  `400` no gym; `404 {"error", "gyms": [names]}` unknown gym (also no gyms at all), or unknown
+  profile; `409` two gyms share the name (`gyms` listed), or the profile kept changing; `502`.
+
 ## 8. Discovery
 
 With `SUPERVISOR_TOKEN` set, the entrypoint waits up to 60 s for the gateway's `/healthz`, copies
@@ -364,6 +434,10 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
   dismisses HA 2024.11's `config_entry_reconfigure` notification once no reauth flow remains,
   and reloads the entry when it is `LOADED`, `SETUP_RETRY` or `SETUP_ERROR`.
 - Polls `GET /ha/v1/summary` every 60 s.
+- `opengym.get_gyms` (`SupportsResponse.ONLY`; `profile` optional = all) returns `{"profiles":
+  [{profile_id, profile_name, unit, active_gym_id, equip_filter_on, gyms}]}`, asked live.
+  `opengym.set_gym` (`OPTIONAL`; `gym` id or name; `profile` may be omitted when there is exactly
+  one) resolves the gym against a fresh list, so its error can name the gyms, and posts the id.
 - `opengym.log_body_weight`: `unit` is **required** (`kg` | `lb`); nothing is inferred from HA's
   unit system. The integration always sends `date`, in HA's time zone.
   `opengym.get_summary` (`SupportsResponse.ONLY`). Both are callable by any HA user for any

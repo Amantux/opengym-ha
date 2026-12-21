@@ -24,6 +24,8 @@ from .const import (
     DOMAIN,
     EVENT_WORKOUT_COMPLETED,
     PATH_BODYWEIGHT,
+    PATH_GYM,
+    PATH_GYMS,
     PATH_SUMMARY,
     SCAN_INTERVAL,
 )
@@ -90,6 +92,16 @@ class OpenGymClient:
         # a "/" or ".." in an id from ever addressing a different route.
         path = PATH_BODYWEIGHT.format(profile_id=quote(profile_id, safe=""))
         return await self._request("POST", path, payload)
+
+    async def async_get_gyms(self, profile_id: str) -> dict[str, Any]:
+        data = await self._request("GET", PATH_GYMS.format(profile_id=quote(profile_id, safe="")))
+        if not isinstance(data.get("gyms"), list):
+            raise OpenGymConnectionError("openGym sent an unexpected list of gyms")
+        return data
+
+    async def async_set_gym(self, profile_id: str, gym_id: str) -> dict[str, Any]:
+        path = PATH_GYM.format(profile_id=quote(profile_id, safe=""))
+        return await self._request("POST", path, {"gym": gym_id})
 
     async def _request(
         self, method: str, path: str, payload: dict[str, Any] | None = None

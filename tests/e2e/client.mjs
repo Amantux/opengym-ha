@@ -264,6 +264,30 @@ async function phaseDefault() {
   const pB1 = sum1.json?.profiles?.find(p => p.id === bId);
   check('profile B is untouched', pB1?.body_weight === null && pB1?.rev === 0, pB1);
 
+  // --- gyms: the gateway runs upstream's own switch logic, imported from the mcp image's source --
+  const before = await viaIngress(A, 'GET', '/api/data');
+  const gym = (id, name, pairs, extra) => ({ id, name, equipment: ['barbell'], accV: 3, plates: { kg: { 20: pairs, _ts: 1 } }, dumbbells: {}, stackWeights: {}, ...extra });
+  const withGyms = {
+    ...before.json.state, equipFilterOn: true, activeEquipId: 'eqHome', invGym: 'eqHome',
+    equipProfiles: [gym('eqHome', 'Home', 1, { barDefaults: { kg: { 'olympic barbell': 15 } } }), gym('eqBig', 'Big Gym', 4, { barDefaults: {} })],
+    plates: { kg: { 20: 1, _ts: 1 } }, barDefaults: { kg: { 'olympic barbell': 15 } },
+  };
+  const gymPush = await viaIngress(A, 'PUT', '/api/data', { body: { state: withGyms, baseRev: before.json.rev }, headers: [['Sec-Fetch-Site', 'same-origin']] });
+  check('the app saves two gyms', gymPush.status === 200, `${gymPush.status} ${gymPush.text}`);
+  const gymsPath = `/ha/v1/profiles/${encodeURIComponent(aId)}`;
+  const gyms = await integration('GET', `${gymsPath}/gyms`);
+  check('GET gyms: both, with their own plates, Home active', gyms.status === 200 && gyms.json?.active_gym_id === 'eqHome'
+    && gyms.json?.gyms?.map(g => g.plates?.[0]?.pairs).join() === '1,4', gyms.text);
+  const switched = await integration('POST', `${gymsPath}/gym`, { body: { gym: 'big gym' } });
+  check('POST gym by name: 200 changed', switched.status === 200 && switched.json?.changed === true && switched.json?.active_gym?.id === 'eqBig', `${switched.status} ${switched.text}`);
+  const now = (await viaIngress(A, 'GET', '/api/data')).json?.state;
+  check('the stored document is switched: the gym\'s plates loaded, the old bars gone, the change stamped', now?.activeEquipId === 'eqBig' && now?.invGym === 'eqBig'
+    && now?.plates?.kg?.[20] === 4 && !('barDefaults' in now) && now?.edited?.activeEquipId > 0 && now?.workouts?.[0]?.id === 'w1', now && { a: now.activeEquipId, p: now.plates, b: now.barDefaults, e: now.edited });
+  const noGym = await integration('POST', `${gymsPath}/gym`, { body: { gym: 'Office' } });
+  check('POST an unknown gym: 404 listing the gyms', noGym.status === 404 && noGym.json?.gyms?.join() === 'Home,Big Gym', `${noGym.status} ${noGym.text}`);
+  const link = await request('POST', `${ADDON}/mcp/ha/${'x'.repeat(43)}`, { body: {} });
+  check('the assistant link from another container, option unset: 404', link.status === 404, `${link.status} ${link.text}`);
+
   // --- a 30 MiB video from the sidebar ------------------------------------------------------------
   // The fake ingress refuses a non-POST body over 16 MiB, as the Supervisor's ingress proxy does
   // (it reads such bodies whole, capped at 16 MiB) and passes a POST through streamed, as the

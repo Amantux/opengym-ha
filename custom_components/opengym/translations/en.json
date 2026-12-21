@@ -92,6 +92,18 @@
     },
     "not_responding": {
       "message": "openGym is not responding. Check that the openGym add-on is running, then try again."
+    },
+    "profile_required": {
+      "message": "Say which profile: {candidates}."
+    },
+    "unknown_gym": {
+      "message": "No gym matches \"{gym}\". The gyms of this profile are: {candidates}."
+    },
+    "ambiguous_gym": {
+      "message": "More than one gym is called \"{gym}\": {candidates}. Use the id of the one you mean."
+    },
+    "gym_conflict": {
+      "message": "openGym could not switch the gym for \"{profile}\": the profile changed while saving. Try again."
     }
   },
   "services": {
@@ -128,6 +140,38 @@
         "profile": {
           "name": "Profile",
           "description": "Only return this profile (id or exact name). Leave empty for all profiles."
+        },
+        "config_entry_id": {
+          "name": "openGym instance",
+          "description": "Only needed when more than one openGym is set up."
+        }
+      }
+    },
+    "get_gyms": {
+      "name": "Get gyms",
+      "description": "Returns each profile's gyms (openGym's equipment profiles): which one is active, and each one's equipment, plates, dumbbells, bars and machine stacks.",
+      "fields": {
+        "profile": {
+          "name": "Profile",
+          "description": "Only return this profile (id or exact name). Leave empty for all profiles."
+        },
+        "config_entry_id": {
+          "name": "openGym instance",
+          "description": "Only needed when more than one openGym is set up."
+        }
+      }
+    },
+    "set_gym": {
+      "name": "Set gym",
+      "description": "Makes a gym the active one for a profile, as picking it in openGym's settings does.",
+      "fields": {
+        "gym": {
+          "name": "Gym",
+          "description": "The gym's id, or its exact name (not case-sensitive)."
+        },
+        "profile": {
+          "name": "Profile",
+          "description": "The profile's id or exact name. May be left empty when there is only one profile."
         },
         "config_entry_id": {
           "name": "openGym instance",

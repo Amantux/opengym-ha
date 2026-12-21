@@ -118,7 +118,7 @@ export const TOKEN = 'T'.repeat(43);
  * The real gateway handler on an ephemeral port. `peer` is what peerOf reports (the socket peer
  * is always 127.0.0.1 in tests); `config` overrides the defaults below.
  */
-export async function startGateway({ peer = '127.0.0.1', config = {}, internal = null, socketPath = null, effectiveRoutineId = () => null, log = quietLog(), now } = {}) {
+export async function startGateway({ peer = '127.0.0.1', config = {}, internal = null, socketPath = null, effectiveRoutineId = () => null, gymLib, log = quietLog(), now } = {}) {
   const handler = createGateway({
     config: {
       directAccess: false, webUrl: 'http://127.0.0.1:9', apiUrl: 'http://127.0.0.1:9', integrationToken: TOKEN,
@@ -126,6 +126,7 @@ export async function startGateway({ peer = '127.0.0.1', config = {}, internal =
     },
     internal: internal || createInternalClient({ socketPath: socketPath || path.join(tmpDir(), 'none.sock') }),
     effectiveRoutineId,
+    gymLib,
     peerOf: typeof peer === 'function' ? peer : () => peer,
     log,
     ...(now ? { now } : {}),

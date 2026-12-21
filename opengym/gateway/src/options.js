@@ -80,6 +80,24 @@ export function resolveOptions(options) {
   return problems.length ? { resolved: null, problems } : { resolved, problems };
 }
 
+// An openGym API token (upstream mcp/src/http.js TOKEN_RE). Checked because it goes into a header.
+const API_TOKEN = /^ogt_[A-Za-z0-9_-]{43}$/;
+
+/**
+ * The `assistant_token` option, read by the gateway itself and by nothing else: it is a secret,
+ * so it is not a resolved value (those are printed for the shell). -> { token, problem }. A bad
+ * value only turns the assistant link off; the rest of the add-on still starts.
+ */
+export function readAssistantToken(file) {
+  let raw;
+  try { raw = JSON.parse(fs.readFileSync(file, 'utf8'))?.assistant_token; } catch { return { token: '', problem: null }; }
+  if (unset(raw)) return { token: '', problem: null };
+  const token = typeof raw === 'string' ? raw.trim() : '';
+  if (API_TOKEN.test(token)) return { token, problem: null };
+  // Never quoted: it may be a real secret pasted wrongly.
+  return { token: '', problem: 'assistant_token is not an openGym API token (ogt_ followed by 43 characters); the assistant link is off' };
+}
+
 /** Read and resolve the options file. A missing file (plain Docker, no Supervisor) = all defaults. */
 export function resolveOptionsFile(file) {
   let text;
