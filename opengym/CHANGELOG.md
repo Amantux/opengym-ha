@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - New **AI Coach uses Home Assistant** option: openGym's Coach answers with Home Assistant's AI
   Task entities, with no API key or address to enter. Needs the openGym integration updated (restart
