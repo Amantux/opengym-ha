@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - A **Coach** button is now on the main screens, the routine editor and the workout, when you open
   openGym from the Home Assistant sidebar and the AI Coach is set up. In a workout it opens **Ask
