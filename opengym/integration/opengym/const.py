@@ -25,6 +25,8 @@ PATH_SUMMARY = "/ha/v1/summary"
 PATH_BODYWEIGHT = "/ha/v1/profiles/{profile_id}/bodyweight"
 PATH_GYMS = "/ha/v1/profiles/{profile_id}/gyms"
 PATH_GYM = "/ha/v1/profiles/{profile_id}/gym"
+PATH_LLM_POLL = "/ha/v1/llm/poll"
+PATH_LLM_RESULT = "/ha/v1/llm/result"
 
 EVENT_WORKOUT_COMPLETED = "opengym_workout_completed"
 

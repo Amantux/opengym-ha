@@ -1,6 +1,9 @@
 {
   "domain": "opengym",
   "name": "openGym",
+  "after_dependencies": [
+    "ai_task"
+  ],
   "codeowners": [
     "@Amantux"
   ],

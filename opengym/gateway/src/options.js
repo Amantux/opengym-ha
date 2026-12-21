@@ -69,6 +69,14 @@ export function resolveOptions(options) {
   else if (typeof install === 'boolean') resolved.INSTALL_INTEGRATION = install ? 'true' : 'false';
   else problems.push(`install_integration must be true or false (got ${quote(install)})`);
 
+  const access = options.assistant_access;
+  if (access !== undefined && access !== null && typeof access !== 'boolean') problems.push(`assistant_access must be true or false (got ${quote(access)})`);
+  const who = options.assistant_profile;
+  if (who !== undefined && who !== null && typeof who !== 'string') problems.push('assistant_profile must be text: the name of an openGym profile');
+
+  const coach = options.coach_uses_home_assistant;
+  if (coach !== undefined && coach !== null && typeof coach !== 'boolean') problems.push(`coach_uses_home_assistant must be true or false (got ${quote(coach)})`);
+
   const lang = options.default_lang;
   if (unset(lang)) resolved.DEFAULT_LANG = '';
   else if (typeof lang === 'string' && LANG_TAG.test(lang.trim())) resolved.DEFAULT_LANG = lang.trim();
@@ -80,22 +88,20 @@ export function resolveOptions(options) {
   return problems.length ? { resolved: null, problems } : { resolved, problems };
 }
 
-// An openGym API token (upstream mcp/src/http.js TOKEN_RE). Checked because it goes into a header.
-const API_TOKEN = /^ogt_[A-Za-z0-9_-]{43}$/;
-
 /**
- * The `assistant_token` option, read by the gateway itself and by nothing else: it is a secret,
- * so it is not a resolved value (those are printed for the shell). -> { token, problem }. A bad
- * value only turns the assistant link off; the rest of the add-on still starts.
+ * assistant_access and assistant_profile, read by the gateway itself: they are not resolved
+ * values (a profile name is not shell-safe, and the shell needs neither). -> { enabled, profile }.
+ * resolveOptions() has already refused a wrong type.
  */
-export function readAssistantToken(file) {
-  let raw;
-  try { raw = JSON.parse(fs.readFileSync(file, 'utf8'))?.assistant_token; } catch { return { token: '', problem: null }; }
-  if (unset(raw)) return { token: '', problem: null };
-  const token = typeof raw === 'string' ? raw.trim() : '';
-  if (API_TOKEN.test(token)) return { token, problem: null };
-  // Never quoted: it may be a real secret pasted wrongly.
-  return { token: '', problem: 'assistant_token is not an openGym API token (ogt_ followed by 43 characters); the assistant link is off' };
+export function readAssistantOptions(file) {
+  let o;
+  try { o = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { o = null; }
+  return { enabled: o?.assistant_access === true, profile: typeof o?.assistant_profile === 'string' ? o.assistant_profile.trim() : '' };
+}
+
+/** coach_uses_home_assistant, read by the gateway itself like the assistant options. */
+export function readCoachOption(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8'))?.coach_uses_home_assistant === true; } catch { return false; }
 }
 
 /** Read and resolve the options file. A missing file (plain Docker, no Supervisor) = all defaults. */

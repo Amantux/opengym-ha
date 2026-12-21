@@ -36,11 +36,24 @@ configuration:
       Assistant, then restart Home Assistant to load it. Leave it off if you
       use HACS; a copy installed with HACS or by hand is never changed.
       Turning it off later removes nothing.
-  assistant_token:
-    name: Assistant token
+  assistant_access:
+    name: Assistant access
     description: >-
-      An openGym API token (ogt_...) for Home Assistant's Model Context
-      Protocol integration, which can only be given a web address. The add-on
-      log then shows a secret link to add there. Anyone who has the link can do
-      what the token allows, so tick only what the assistant needs. Blank = no
-      link.
+      Offer openGym to Home Assistant's assistants: they can read one profile's
+      routines, workouts and body weight, and create, change and delete
+      routines. It then appears under Settings, Devices & services as a
+      discovered Model Context Protocol server; there is nothing to type. Needs
+      Home Assistant 2026.12 or newer. Turning it off removes it again.
+  assistant_profile:
+    name: Assistant profile
+    description: >-
+      The openGym name of the profile the assistants see. Blank = the only
+      profile, otherwise the admin's.
+  coach_uses_home_assistant:
+    name: AI Coach uses Home Assistant
+    description: >-
+      openGym's AI Coach answers with Home Assistant's AI Task entities (your
+      preferred one unless you pick another in openGym): no API key to enter.
+      The training data a Coach request needs goes to whichever AI that entity
+      uses. Needs the openGym integration and Home Assistant 2025.7 or newer.
+      Turning it off restores the earlier Coach settings.

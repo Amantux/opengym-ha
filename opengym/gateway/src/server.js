@@ -1,12 +1,14 @@
 // Entry point: node /opt/gateway/src/server.js (run as `app` by the entrypoint).
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createGateway, createHttpServer, LINK_PREFIX } from './gateway.js';
+import { createGateway, createHttpServer } from './gateway.js';
+import { createAssistant } from './assistant.js';
+import { createCoach } from './coach.js';
+import { createLlmBridge, LLM_PATH } from './llm.js';
 import { loadGymLib } from './gyms.js';
 import { createInternalClient } from './internal.js';
-import { readAssistantToken, resolveOptionsFile } from './options.js';
-import { ensureIntegrationToken, ensureLinkKey } from './token.js';
+import { readAssistantOptions, readCoachOption, resolveOptionsFile } from './options.js';
+import { ensureIntegrationToken } from './token.js';
 
 const env = process.env;
 
@@ -19,10 +21,6 @@ if (!resolved) {
 
 const stateDir = env.GATEWAY_STATE_DIR || '/data/gateway';
 const integrationToken = ensureIntegrationToken(stateDir);
-
-const assistant = readAssistantToken(optionsFile);
-if (assistant.problem) console.warn(`openGym gateway: ${assistant.problem}`);
-const linkKey = assistant.token ? ensureLinkKey(stateDir) : '';
 
 // Upstream's own gym rules, from the source the image ships for its MCP server. Loaded on first
 // use: a release that moved them turns the two gym routes into an error, not the whole add-on.
@@ -42,29 +40,39 @@ if (typeof effectiveRoutineId !== 'function') {
   process.exit(1);
 }
 
+const apiUrl = env.UPSTREAM_API_URL || 'http://127.0.0.1:3000';
+const internal = createInternalClient({ socketPath: env.HA_INTERNAL_SOCKET || '/run/opengym/internal.sock' });
+const assistant = createAssistant({ ...readAssistantOptions(optionsFile), stateDir, internal, apiUrl });
+
+const port = env.GATEWAY_PORT ? Number(env.GATEWAY_PORT) : 8099;
+const coachOn = readCoachOption(optionsFile);
+const coach = createCoach({ enabled: coachOn, stateDir, internal, apiUrl, baseUrl: `http://127.0.0.1:${port}${LLM_PATH}` });
+const llm = createLlmBridge({ enabled: coachOn, key: coach.key });
+// openGym may still be starting, or have no admin profile yet.
+coach.reconcile();
+setInterval(coach.reconcile, 30_000).unref();
+
 const handler = createGateway({
   config: {
     directAccess: resolved.DIRECT_ACCESS === 'true',
     webUrl: env.UPSTREAM_WEB_URL || 'http://127.0.0.1:8080',
-    apiUrl: env.UPSTREAM_API_URL || 'http://127.0.0.1:3000',
+    apiUrl,
     integrationToken,
     version: env.OPENGYM_HA_VERSION || 'unknown',
     opengymVersion: env.OPENGYM_VERSION || '1.4.1',
     dataDir: env.OPENGYM_DATA_DIR || '/data/opengym',
     envTz: env.TZ || '',
-    assistantToken: assistant.token,
-    linkKey,
   },
-  internal: createInternalClient({ socketPath: env.HA_INTERNAL_SOCKET || '/run/opengym/internal.sock' }),
+  internal,
+  assistant,
+  llm,
   effectiveRoutineId,
   gymLib,
 });
 
 const server = createHttpServer(handler);
-server.listen(env.GATEWAY_PORT ? Number(env.GATEWAY_PORT) : 8099, '0.0.0.0', () => {
+server.listen(port, '0.0.0.0', () => {
   console.log(`openGym gateway listening on :${server.address().port} (direct access ${resolved.DIRECT_ACCESS === 'true' ? 'on' : 'off'})`);
-  // The one place the link is shown. The key in it is a password: the token itself is never logged.
-  if (linkKey) console.log(`openGym gateway: assistant link (keep it secret): http://${os.hostname()}:${server.address().port}${LINK_PREFIX}${linkKey}`);
 });
 
 // The entrypoint forwards TERM/INT. Stop accepting, let in-flight requests finish briefly, then

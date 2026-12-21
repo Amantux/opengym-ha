@@ -45,7 +45,7 @@ function check(name, cond, detail) {
 }
 
 /** One HTTP request. `headers` is a list of [name, value] pairs, sent exactly as given. */
-function request(method, url, { headers = [], body } = {}) {
+function request(method, url, { headers = [], body, timeout = 15_000 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const payload = body === undefined ? undefined : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
@@ -54,7 +54,7 @@ function request(method, url, { headers = [], body } = {}) {
     const flat = headers.flat();
     if (!headers.some(([k]) => k.toLowerCase() === 'host')) flat.unshift('Host', u.host);
     if (payload) flat.push('Content-Type', 'application/json', 'Content-Length', String(payload.length));
-    const req = http.request({ method, host: u.hostname, port: u.port || 80, path: u.pathname + u.search, headers: flat, timeout: 15_000, agent: false }, res => {
+    const req = http.request({ method, host: u.hostname, port: u.port || 80, path: u.pathname + u.search, headers: flat, timeout, agent: false }, res => {
       const chunks = [];
       res.on('data', c => chunks.push(c));
       res.on('end', () => {
@@ -285,8 +285,12 @@ async function phaseDefault() {
     && now?.plates?.kg?.[20] === 4 && !('barDefaults' in now) && now?.edited?.activeEquipId > 0 && now?.workouts?.[0]?.id === 'w1', now && { a: now.activeEquipId, p: now.plates, b: now.barDefaults, e: now.edited });
   const noGym = await integration('POST', `${gymsPath}/gym`, { body: { gym: 'Office' } });
   check('POST an unknown gym: 404 listing the gyms', noGym.status === 404 && noGym.json?.gyms?.join() === 'Home,Big Gym', `${noGym.status} ${noGym.text}`);
-  const link = await request('POST', `${ADDON}/mcp/ha/${'x'.repeat(43)}`, { body: {} });
-  check('the assistant link from another container, option unset: 404', link.status === 404, `${link.status} ${link.text}`);
+  const theirs = await integration('GET', '/ha/v1/assistant');
+  check('GET /ha/v1/assistant from another container, with the integration token: 404', theirs.status === 404, `${theirs.status} ${theirs.text}`);
+  const llm = await integration('GET', '/ha/llm/v1/models');
+  check('GET /ha/llm/v1/models from another container: 404', llm.status === 404, `${llm.status} ${llm.text}`);
+  const off = await integration('POST', '/ha/v1/llm/poll', { body: { entities: [] } });
+  check('coach_uses_home_assistant off: the poll says so at once', off.status === 200 && off.json?.enabled === false, `${off.status} ${off.text}`);
 
   // --- a 30 MiB video from the sidebar ------------------------------------------------------------
   // The fake ingress refuses a non-POST body over 16 MiB, as the Supervisor's ingress proxy does
@@ -359,7 +363,30 @@ async function phaseExternalUrl() {
   sweepIngressFraming();
 }
 
-const phases = { wait: phaseWait, default: phaseDefault, restart: phaseRestart, 'external-url': phaseExternalUrl };
+/** One MCP request to the add-on's /mcp, as Home Assistant's client sends it (no Origin). */
+const mcp = (method, params) => request('POST', `${ADDON}/mcp`, {
+  headers: [...bearer(process.env.MCP_TOKEN || ''), ['Accept', 'application/json, text/event-stream'], ['MCP-Protocol-Version', '2025-06-18']],
+  body: { jsonrpc: '2.0', id: 1, method, params },
+});
+
+// assistant_access on: the token discovery announced works against /mcp, for one profile.
+async function phaseAssistant() {
+  const poll = await integration('POST', '/ha/v1/llm/poll', { body: { entities: ['ai_task.stub'] }, timeout: 40_000 }); // held up to 25 s
+  check('coach_uses_home_assistant on: the integration is given an enabled poll', poll.status === 200 && poll.json?.enabled === true, `${poll.status} ${poll.text}`);
+  const list = await mcp('tools/list', {});
+  const names = list.json?.result?.tools?.map(t => t.name) || [];
+  check('the announced token lists the MCP tools', list.status === 200 && names.includes('list_routines') && names.includes('create_routine'), `${list.status} ${list.text.slice(0, 300)}`);
+  check('no tool that logs a workout or a weigh-in', !names.includes('log_workout') && !names.includes('log_bodyweight'), names);
+  const call = await mcp('tools/call', { name: 'list_workouts', arguments: {} });
+  check('a tool call reads the admin profile\'s workout', call.status === 200 && call.json?.result?.isError !== true && call.text.includes('Push A'), call.text.slice(0, 300));
+}
+
+async function phaseAssistantOff() {
+  const list = await mcp('tools/list', {});
+  check('assistant_access off: the token announced earlier is refused (401)', list.status === 401, `${list.status} ${list.text.slice(0, 200)}`);
+}
+
+const phases = { assistant: phaseAssistant, 'assistant-off': phaseAssistantOff, wait: phaseWait, default: phaseDefault, restart: phaseRestart, 'external-url': phaseExternalUrl };
 const phase = phases[process.argv[2]];
 if (!phase) {
   console.error(`usage: node client.mjs ${Object.keys(phases).join('|')}`);
