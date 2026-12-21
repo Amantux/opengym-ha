@@ -309,6 +309,22 @@ admin turns it on in **Admin dashboard → AI Coach**.
 
 Provider API keys are stored with your data, encrypted with the add-on's own secret.
 
+### The Coach button
+
+Opened from the Home Assistant sidebar, openGym shows a **Coach** button above the tab bar once the
+Coach is set up, unless you switched the AI Coach off in **Settings → Modules**.
+
+- On the main screens and in the routine editor it opens the Coach chat. From a routine, the chat
+  box starts with that routine's name. It is not sent until you send it, and the routine is already
+  saved (openGym saves every change as you make it).
+- During a workout it opens **Ask the Coach** for the exercise you are on, to swap it, cut sets and
+  so on. The round button beside it opens the chat. In the Focus layout it goes through the swap
+  picker, with **Machine’s taken** already picked: tap another reason if that is not it.
+- The add-on adds this button; it is not part of openGym. It is not there with direct access (your
+  own address) or in the phone apps, and it is in English whatever your language. After an openGym
+  update it might only open the chat, or not show: openGym's own Coach button and menu entry are
+  always there.
+
 ### Use Home Assistant's AI
 
 Turn on **AI Coach uses Home Assistant** (`coach_uses_home_assistant`) and restart the add-on. The

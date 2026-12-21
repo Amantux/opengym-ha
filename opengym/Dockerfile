@@ -88,15 +88,17 @@ COPY --from=mcp /app /opt/opengym-mcp
 COPY --from=web /usr/share/nginx/html/ /usr/share/nginx/html/
 # The gateway's page-side half (contract §6 step 6): loaded before the app, so the app's photo
 # and video uploads can stream through ingress. It does nothing outside ingress. ?v= makes a
-# browser fetch the new copy after an update. The build fails unless upstream's index.html has
+# browser fetch the new copy after an update. ha-coach.js, the Coach button (contract §6.4), goes with it.
+# The build fails unless upstream's index.html has
 # exactly one <head> element to put it in: a `<head>` alone on its line, since the word also
 # appears in prose (openGym 1.4.5 has it in a script comment, 'a script in <head>').
 COPY gateway/web/ha-ingress.js /usr/share/nginx/html/ha-ingress.js
+COPY gateway/web/ha-coach.js /usr/share/nginx/html/ha-coach.js
 RUN node -e '\
   const fs = require("fs"); const f = "/usr/share/nginx/html/index.html"; \
   const html = fs.readFileSync(f, "utf8"); const re = /^<head>[ \t]*$/gm; const n = (html.match(re) || []).length; \
   if (n !== 1) { console.error(`index.html: expected one <head> element, found ${n}`); process.exit(1); } \
-  fs.writeFileSync(f, html.replace(re, h => `${h}\n<script src="./ha-ingress.js?v=${process.argv[1]}"></script>`));' \
+  fs.writeFileSync(f, html.replace(re, h => `${h}\n<script src="./ha-ingress.js?v=${process.argv[1]}"></script>\n<script src="./ha-coach.js?v=${process.argv[1]}"></script>`));' \
   "${BUILD_VERSION}"
 COPY --from=web /etc/nginx/templates/default.conf.template /etc/opengym/nginx/default.conf.template
 # Root's, like the template: the web stage wrote it as its unprivileged user, and root renders it.

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A **Coach** button is now on the main screens, the routine editor and the workout, when you open
+  openGym from the Home Assistant sidebar and the AI Coach is set up. In a workout it opens **Ask
+  the Coach** for the exercise you are on, and the small chat button beside it opens the chat. In a
+  routine, the chat box starts with the routine's name; nothing is sent until you send it. English
+  labels only.
+
 ## 0.3.0
 
 - New **AI Coach uses Home Assistant** option: openGym's Coach answers with Home Assistant's AI
