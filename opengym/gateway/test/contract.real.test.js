@@ -13,8 +13,12 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { callApi } from '../src/api.js';
+import { createAssistant } from '../src/assistant.js';
+import { createCoach } from '../src/coach.js';
+import { createLlmBridge } from '../src/llm.js';
 import { INGRESS_PEER } from '../src/gateway.js';
-import { json, request, startGateway, tmpDir, TOKEN } from './helpers/servers.js';
+import { json, request, startGateway, tmpDir, quietLog, TOKEN } from './helpers/servers.js';
 import { createInternalClient } from '../src/internal.js';
 
 const REAL = process.env.REAL_API_DIR;
@@ -122,4 +126,80 @@ test('real api: ingress SSO, per-user profiles, CSRF, and the integration write'
     assert.equal(p2.rev, 0);
     assert.equal(p2.today.rest_day, true);
   });
+});
+
+test('real api: the assistant token is made, kept, re-made after a sign-out, and revoked', { skip: !REAL && 'REAL_API_DIR not set' }, async t => {
+  const socketPath = path.join(tmpDir('gw-real-sock-'), 'internal.sock');
+  const api = spawnApi(tmpDir('gw-real-data-'), socketPath);
+  t.after(() => api.child.kill('SIGTERM'));
+  const apiUrl = `http://127.0.0.1:${await api.port}`;
+  const internal = createInternalClient({ socketPath });
+  const stateDir = tmpDir('gw-real-state-');
+  const assistant = enabled => createAssistant({ enabled, stateDir, internal, apiUrl, log: quietLog() });
+  const me = token => callApi(apiUrl, 'GET', '/api/token/me', { token });
+
+  assert.equal((await assistant(true).status()).token, null, 'no profile yet');
+  const { user } = await internal.haSession('ha-user-one', 'Alex');
+  const { token } = await assistant(true).status();
+  const who = await me(token);
+  assert.equal(who.status, 200);
+  assert.equal(who.json.user.id, user.id);
+  assert.deepEqual(who.json.token.scopes, { workouts: 'view', plans: 'apply', bodyweight: 'view', measurements: 'off', notes: 'off' });
+  assert.equal(who.json.token.exp, null, 'never expires');
+  assert.equal((await assistant(true).status()).token, token, 'reused');
+
+  await callApi(apiUrl, 'POST', '/api/logout/all', { token: await internal.session(user.id), body: {} });
+  assert.equal((await me(token)).status, 401, 'sign out everywhere ends it');
+  const again = (await assistant(true).status()).token;
+  assert.notEqual(again, token);
+  assert.equal((await me(again)).status, 200);
+
+  await assistant(false).status();
+  assert.equal((await me(again)).status, 401, 'off revokes it');
+});
+
+// Upstream's own Coach, pointed at the bridge by coach.js, with a stand-in for Home Assistant.
+test('real api: the Coach is set up, "Test the Coach" is answered through the bridge, and off undoes it', { skip: !REAL && 'REAL_API_DIR not set' }, async t => {
+  const socketPath = path.join(tmpDir('gw-real-sock-'), 'internal.sock');
+  const api = spawnApi(tmpDir('gw-real-data-'), socketPath);
+  t.after(() => api.child.kill('SIGTERM'));
+  const apiUrl = `http://127.0.0.1:${await api.port}`;
+  const internal = createInternalClient({ socketPath });
+  const stateDir = tmpDir('gw-real-state-');
+  let coach;
+  const llm = createLlmBridge({ enabled: true, key: () => coach.key(), holdMs: 200 });
+  const gw = await startGateway({ llm });
+  const make = enabled => createCoach({ enabled, stateDir, internal, apiUrl, baseUrl: `${gw.url}/ha/llm`, log: quietLog() });
+
+  const asked = [];
+  let stop = false;
+  const headers = [['authorization', `Bearer ${TOKEN}`], ['content-type', 'application/json']];
+  const post = (p, body) => request(gw.url, { method: 'POST', path: p, headers, body: JSON.stringify(body) });
+  const fakeHa = (async () => {
+    while (!stop) {
+      const { request: job } = json(await post('/ha/v1/llm/poll', { entities: ['ai_task.stub'] }));
+      if (!job) continue;
+      asked.push(job);
+      await post('/ha/v1/llm/result', { id: job.id, text: '```json\n{"coach_contract":1,"ok":true}\n```' });
+    }
+  })();
+  // In this order: closing the gateway under a held poll would fail the loop.
+  t.after(async () => { stop = true; await fakeHa; await gw.close(); });
+
+  const { user } = await internal.haSession('ha-user-one', 'Alex');
+  const admin = async (method, p, body) => (await callApi(apiUrl, method, p, { token: await internal.session(user.id), body, timeoutMs: 100_000 })).json;
+  coach = make(true);
+  await coach.reconcile();
+  const card = await admin('GET', '/api/admin/coach');
+  assert.deepEqual([card.enabled, card.provider, card.model, card.auth.state, card.runtime.ok], [true, 'compatible', 'default', 'connected', true]);
+  assert.deepEqual(card.knownModels, ['ai_task.stub', 'default']);
+  const tested = await admin('POST', '/api/admin/coach/test', {});
+  assert.equal(tested.ok, true, tested.error);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].model, null);
+
+  coach = make(false);
+  await coach.reconcile();
+  const after_ = await admin('GET', '/api/admin/coach');
+  assert.deepEqual([after_.enabled, after_.provider], [false, 'fixture']);
 });

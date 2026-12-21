@@ -21,7 +21,8 @@ All four server processes run as **`app` (uid 1000)** via `gosu`, `HOME=/home/ap
 `SUPERVISOR_TOKEN` is removed before `gosu` (`env -u SUPERVISOR_TOKEN gosu app …`), so no server
 ever has it in its environment. Supervisor discovery (`node /opt/gateway/src/cli.js discovery`)
 is not a server: under the Supervisor it runs as **root**, because any uid-1000 process can read
-every other uid-1000 process's `/proc/<pid>/environ`. The boot-time time-zone lookup (`GET /info`) also runs as root, with `env -i` and only `PATH` and
+every other uid-1000 process's `/proc/<pid>/environ`. With `assistant_access` on it stays running
+(§8). The boot-time time-zone lookup (`GET /info`) also runs as root, with `env -i` and only `PATH` and
 `SUPERVISOR_TOKEN`.
 
 **AppArmor.** The entrypoint and its busybox/gosu helpers run in profile `opengym` (the
@@ -66,7 +67,8 @@ The gateway **overwrites** `X-Forwarded-For` and `X-Real-IP` with the socket pee
 | `/data/options.json` | Supervisor-written add-on options (read **only** by `gateway/src/options.js`) |
 | `/data/opengym/` | upstream `DATA_DIR`: `db.json`, `secret`, `state-<uid>.json`, `vapid.json`, `audit.log`, `uploads/` |
 | `/data/gateway/integration_token` | integration token, mode 0600, created once by the gateway at startup, never logged |
-| `/data/gateway/mcp_link_key` | the assistant link's key (§6.2), mode 0600, created the first time `assistant_token` is set |
+| `/data/gateway/assistant.json` | `assistant_access` (§6.2): the API token, its id and profile, and the discovery uuid; mode 0600, the token never logged |
+| `/data/gateway/coach.json` | `coach_uses_home_assistant` (§6.3): the key openGym's Coach presents, and the Coach settings from before; mode 0600, the key never logged |
 | `/run/opengym/internal.sock` | api internal listener (§5); `/run/opengym` created 0700 `app:app` by the entrypoint |
 | `/app/` | upstream api (patched at build) — `queue.js` etc. importable from here |
 | `/opt/gateway/` | gateway package (`src/`, no `node_modules` needed — zero deps) |
@@ -144,10 +146,10 @@ swaps by two renames through `.opengym-addon-new` / `.opengym-addon-old`; one lo
 outcome; always exits 0. Off: nothing touches `/homeassistant`, and turning it off removes
 nothing.
 
-`assistant_token` (`password?`, default `""`) is **not** a resolved setting: it is a secret, so
-`resolve` never prints it and the shell never sees it. The gateway reads it through
-`readAssistantToken()` in the same module. It must be `ogt_` + 43 `[A-Za-z0-9_-]`; anything else
-logs a warning (never the value) and leaves the link off.
+`assistant_access` (`bool`, default `false`) and `assistant_profile` (`str?`, default `""`) are
+**not** resolved settings (a profile name is not shell-safe): `resolve` only refuses a wrong type,
+and the gateway reads them through `readAssistantOptions()` in the same module.
+`coach_uses_home_assistant` (`bool`, default `false`) is read the same way, by `readCoachOption()`.
 
 `external_url` validation (at use — this function is the only reader): must parse as a URL,
 protocol `http:` or `https:`, no userinfo, path `""` or `"/"`, no query, no fragment.
@@ -210,8 +212,8 @@ body never reaches nginx unframed and cannot be read as a second request on the 
 connection.
 
 Own routes (all peers): `GET /healthz` (proxies api `/api/health` status + body), `/ha/v1/*` (§7),
-`POST/GET /mcp` (the MCP-over-HTTPS endpoint, §6.1 — proxied to nginx for **every** peer) and
-`/mcp/ha/*` (the assistant link, §6.2).
+and `POST/GET /mcp` (the MCP-over-HTTPS endpoint, §6.1 — proxied to nginx for **every** peer).
+`/ha/llm/*` is the gateway's own too and is never proxied (§6.3).
 Everything else proxies to nginx. On **every** proxied request: delete all `X-Remote-User-*`
 headers and `X-OpenGym-Method` before forwarding; overwrite `X-Forwarded-For`/`X-Real-IP` with
 the socket peer; drop `CF-Connecting-IP`.
@@ -272,23 +274,54 @@ an assistant reaches it directly on the add-on's address (`http://<add-on hostna
 `MCP=on` is set for the api (§3) so Settings → API tokens shows the address and the "use your
 subscription" page. The app's own routes and the UI are untouched by this route.
 
-### 6.2 Assistant link (`/mcp/ha/<key>`)
+### 6.2 Assistant access (`gateway/src/assistant.js`)
 
-For an assistant that can only be given a URL: Home Assistant's `mcp` integration (its manual
-setup asks for a URL only; it speaks streamable HTTP, POST, and needs no GET stream). With
-`assistant_token` set, `POST /mcp/ha/<key>` from peer `172.30.32.1` is forwarded to nginx as
-`/mcp` with `Authorization: Bearer <assistant_token>` (the client's own `Authorization` and
-`Cookie` replaced or dropped). `<key>` is 32 random bytes, base64url, from
-`/data/gateway/mcp_link_key`, compared in constant time.
+The gateway owns one scoped API token (upstream `api/tokens.js`) for Home Assistant's `mcp`
+integration: name `Home Assistant (add-on)`, `workouts: view`, `plans: apply`, `bodyweight: view`,
+`days: 0` (no expiry). It is made, listed and revoked on upstream's session routes
+`/api/tokens` with the profile's own 60 s session (§5).
 
-- Everything else under `/mcp/ha/` is `404`: a wrong key, any other peer (ingress included, direct
-  access on or off), or the option unset. Another method with the right key and peer is `405`.
-- The token is added on **no other path**. `/mcp` is unchanged.
-- The peer check alone is not authentication: published host ports also arrive from
-  `172.30.32.1`. The key is the credential.
-- At each start with the option set, the gateway logs
-  `http://<os.hostname()>:8099/mcp/ha/<key>` once. The token is never logged. The key stays the
-  same across restarts; deleting `mcp_link_key` makes a new one.
+- **Profile:** `assistant_profile` (name, case-insensitive; no or two matches: none), else the only
+  non-disabled profile, else the admin. Once chosen it stays while it exists, is not disabled and
+  the option is unchanged; a move revokes the old token first.
+- **Re-minted** when its id is no longer in the profile's token list (revoked, "sign out
+  everywhere", new password). Tokens of that name in the chosen profile are revoked before minting.
+- **No timer.** Each `GET /ha/v1/assistant` reconciles first, one at a time.
+- **Off:** the token is revoked (retried while its profile is disabled).
+
+`GET /ha/v1/assistant` → `200 {"enabled", "token": string|null, "uuid": string|null, "pending"}`;
+`POST /ha/v1/assistant {"uuid": 32 hex|null}` records the discovery message. Both need the
+integration token **and** a loopback peer (`127.0.0.1`): any other peer gets `404`, so Home
+Assistant, which holds that token, cannot read this one. `502` when openGym cannot be asked.
+
+### 6.3 The Coach on Home Assistant's AI (`gateway/src/coach.js`, `llm.js`)
+
+With `coach_uses_home_assistant` on, openGym's Coach uses its "OpenAI-compatible endpoint"
+provider against the gateway, and the integration answers with `ai_task`. Home Assistant is never
+called from the add-on, so no address, certificate or Home Assistant token is involved.
+
+**Model side**, loopback peer and `Authorization: Bearer <coach key>` only (another peer, or the
+option off: `404`; wrong key: `401`): `GET /ha/llm/v1/models` (`default` plus the entity ids the
+last poll reported) and `POST /ha/llm/v1/chat/completions`. All `messages` and, for
+`response_format`, the wanted JSON shape are joined into one block of instructions;
+`model: "default"` is Home Assistant's preferred entity. The answer is one non-streamed completion
+(upstream reads that for a `stream` request too). `409` when nothing has polled for 60 s or there is
+no AI Task entity, `422` when the task fails or takes over 10 minutes — statuses upstream neither
+retries nor reshapes the request for. Token limits, temperature and tools are not passed on.
+
+**Home Assistant side** (integration token, any peer):
+- `POST /ha/v1/llm/poll {"entities": [ai_task ids]}` → `{"enabled", "request": null |
+  {"id", "model": entity id | null, "instructions"}}`, held up to 25 s. Off: at once.
+- `POST /ha/v1/llm/result {"id", "text"} | {"id", "error"}` → `200`, or `404` once given up.
+
+**Coach settings**, made on upstream's `/api/admin/coach` routes with an admin profile's session,
+retried every 30 s until there is one:
+- **On**, once: remember provider, enabled, and the compatible endpoint's address and model; set
+  provider `compatible`, address `http://127.0.0.1:8099/ha/llm`, model `default`, enabled, and the
+  key. Nothing is changed if that endpoint already holds the admin's own address **and key**, since
+  upstream deletes a stored key when the address changes. A provider picked later stays.
+- **Off:** only if the Coach still points here: remove the key and put the remembered provider,
+  enabled, address and model back (upstream cannot clear an address that was never set).
 
 ## 7. Integration API (`/ha/v1`)
 
@@ -413,6 +446,27 @@ Retries: 6 attempts, exponential backoff (~2 min total). No `SUPERVISOR_TOKEN` �
 "not running under the Supervisor, discovery skipped", exit 0. Hostname lookup failure → log and
 skip (never advertise the container id).
 
+### Assistant access
+
+`config.yaml` `discovery:` lists `mcp` beside `opengym` (the Supervisor refuses a service that is not
+listed). After the announcement above, the same root process asks `GET /ha/v1/assistant` every
+30 s, with the integration token from its state dir:
+
+- a token not yet told (also once after each start): `POST /discovery`
+  `{"service": "mcp", "config": {"url": "http://<hostname>:8099/mcp", "token": "ogt_…"}}`, then the
+  returned `uuid` is recorded in the gateway. The url is built here; only the token is taken from
+  the gateway, and only in the `ogt_` shape.
+- no token and a recorded `uuid`: `DELETE /discovery/<uuid>` (`404` counts as done), then `null`
+  is recorded. The uuid must be 32 hex digits, since it goes into the URL.
+- option off and nothing left to do: the process exits.
+
+On Home Assistant's side (`homeassistant/components/mcp/config_flow.py`, read at 2026.12.2): the
+step `hassio` reads `config.url` and `config.token`, its unique id is the discovery uuid (else an
+entry with the same add-on slug is taken over), and a repeat with a new token updates and reloads
+the entry. Deleting the discovery removes the entry. The Supervisor keeps one message per
+(add-on, service): a changed config keeps the uuid, an identical one is not pushed again.
+2026.11 and older ignore `token`.
+
 ## 9. HA integration (`custom_components/opengym`)
 
 Config entry data: manual entries `{"host": str, "port": int, "token": str}`; add-on (hassio)
@@ -434,6 +488,11 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
   dismisses HA 2024.11's `config_entry_reconfigure` notification once no reauth flow remains,
   and reloads the entry when it is `LOADED`, `SETUP_RETRY` or `SETUP_ERROR`.
 - Polls `GET /ha/v1/summary` every 60 s.
+- **Coach requests** (`llm.py`, add-on entries only): a background task holds
+  `POST /ha/v1/llm/poll` with the `ai_task` entities that can generate data, runs
+  `ai_task.async_generate_data` (no `llm_api`, so the model gets no Home Assistant tools), at most
+  two at once, and posts the result. It waits 60 s while the option is off, 15 s after an error,
+  10 minutes on `404`. `after_dependencies: [ai_task]`; before HA 2025.7 it reports no entity.
 - `opengym.get_gyms` (`SupportsResponse.ONLY`; `profile` optional = all) returns `{"profiles":
   [{profile_id, profile_name, unit, active_gym_id, equip_filter_on, gyms}]}`, asked live.
   `opengym.set_gym` (`OPTIONAL`; `gym` id or name; `profile` may be omitted when there is exactly

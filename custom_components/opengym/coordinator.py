@@ -26,6 +26,8 @@ from .const import (
     PATH_BODYWEIGHT,
     PATH_GYM,
     PATH_GYMS,
+    PATH_LLM_POLL,
+    PATH_LLM_RESULT,
     PATH_SUMMARY,
     SCAN_INTERVAL,
 )
@@ -34,6 +36,8 @@ _LOGGER = logging.getLogger(__name__)
 # Generous for the write path: the gateway may GET + PUT the profile up to
 # three times when openGym reports a concurrent change (contract §7).
 _TIMEOUT = ClientTimeout(total=15)
+# The gateway holds a Coach poll for 25 s.
+_POLL_TIMEOUT = ClientTimeout(total=40)
 # With no earlier workout to compare with, a workout only counts as just
 # completed if it ended at most this long ago.
 _RECENT = timedelta(hours=24)
@@ -103,13 +107,23 @@ class OpenGymClient:
         path = PATH_GYM.format(profile_id=quote(profile_id, safe=""))
         return await self._request("POST", path, {"gym": gym_id})
 
+    async def async_llm_poll(self, entities: list[str]) -> dict[str, Any]:
+        return await self._request("POST", PATH_LLM_POLL, {"entities": entities}, _POLL_TIMEOUT)
+
+    async def async_llm_result(self, answer: dict[str, Any]) -> None:
+        await self._request("POST", PATH_LLM_RESULT, answer)
+
     async def _request(
-        self, method: str, path: str, payload: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        timeout: ClientTimeout = _TIMEOUT,
     ) -> dict[str, Any]:
         url = self._base.with_path(path, encoded=True)
         try:
             async with self._session.request(
-                method, url, headers=self._headers, json=payload, timeout=_TIMEOUT
+                method, url, headers=self._headers, json=payload, timeout=timeout
             ) as resp:
                 if resp.status in (401, 403):
                     raise OpenGymAuthError("openGym rejected the integration token")

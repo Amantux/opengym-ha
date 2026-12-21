@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- New **AI Coach uses Home Assistant** option: openGym's Coach answers with Home Assistant's AI
+  Task entities, with no API key or address to enter. Needs the openGym integration updated (restart
+  Home Assistant) and Home Assistant 2025.7 or newer.
+- New **Assistant access** option: turn it on and openGym shows up in Home Assistant as a
+  discovered Model Context Protocol server, with no token or address to copy. Assistants can read
+  one profile's training and body weight and manage its routines. Needs Home Assistant 2026.12
+  or newer.
+- The **Assistant token** option and its secret link are gone. If you added that link to Home
+  Assistant, delete that Model Context Protocol entry and revoke the token you made in openGym.
+
 ## 0.2.0
 
 - Gyms in Home Assistant: the new `opengym.get_gyms` and `opengym.set_gym` actions show each

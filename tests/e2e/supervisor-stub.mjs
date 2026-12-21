@@ -1,7 +1,8 @@
 // A stand-in for the Supervisor API, for tests/e2e/run.sh's "under the Supervisor" phase. It runs
 // in a node container on the e2e network under the DNS name `supervisor`, the name the add-on
 // calls, and answers the three calls the add-on makes: GET /info (Home Assistant's time zone),
-// GET /addons/self/info (the hostname discovery announces) and POST /discovery.
+// GET /addons/self/info (the hostname discovery announces) POST /discovery and
+// DELETE /discovery/<uuid> (assistant_access turned off).
 //
 //   HOLD_MS=8000 INFO_HOLD_MS=2000 node supervisor-stub.mjs
 //
@@ -34,7 +35,9 @@ http.createServer((req, res) => {
     } else if (req.method === 'GET' && req.url === '/addons/self/info') {
       setTimeout(() => reply(res, 200, { result: 'ok', data: { hostname: 'local-opengym' } }), HOLD_MS);
     } else if (req.method === 'POST' && req.url === '/discovery') {
-      reply(res, 200, { result: 'ok', data: { uuid: 'e2e-discovery' } });
+      reply(res, 200, { result: 'ok', data: { uuid: body?.service === 'mcp' ? 'b'.repeat(32) : 'a'.repeat(32) } });
+    } else if (req.method === 'DELETE' && req.url === `/discovery/${'b'.repeat(32)}`) {
+      reply(res, 200, { result: 'ok', data: {} });
     } else {
       reply(res, 404, { result: 'error', message: 'not part of the stub' });
     }

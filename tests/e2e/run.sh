@@ -190,7 +190,7 @@ EXTRA_PROFILES=0
 PHASE_OUT=""
 client_phase() {
   local rc=0
-  PHASE_OUT=$(docker exec -e TOKEN="$TOKEN" -e EXPECT_VERSION="$VERSION" -e EXPECT_OPENGYM_VERSION="$OPENGYM_VERSION" \
+  PHASE_OUT=$(docker exec -e MCP_TOKEN="${MCP_TOKEN:-}" -e TOKEN="$TOKEN" -e EXPECT_VERSION="$VERSION" -e EXPECT_OPENGYM_VERSION="$OPENGYM_VERSION" \
     -e EXPECT_A="$EXPECT_A" -e EXPECT_B="$EXPECT_B" -e EXTRA_PROFILES="$EXTRA_PROFILES" "$CLIENT" node /e2e/client.mjs "$1" 2>&1) || rc=$?
   printf '%s\n' "$PHASE_OUT" | tee -a "$OUT/client.txt" | grep -v '^E2E_IDS ' || true
   local ok bad
@@ -215,6 +215,14 @@ log_has() { local l; l=$(addon_log); grep -qxF -- "$1" <<<"$l"; }
 log_lacks() { local l; l=$(addon_log); ! grep -qF -- "$1" <<<"$l"; }
 text_contains() { grep -qE -- "$2" <<<"$1"; }
 text_lacks() { ! grep -qE -- "$2" <<<"$1"; }
+# wait_log <exact line> <seconds>
+wait_log() {
+  for _ in $(seq 1 $(($2 * 4))); do
+    if log_has "$1"; then return 0; fi
+    sleep 0.25
+  done
+  return 1
+}
 count_role() { awk -v r="$2" '$7 == r' <<<"$1" | wc -l; }
 # The servers (api, gateway, nginx master and workers) all run as uid 1000, all four Uid fields.
 servers_run_as_app() {
@@ -557,6 +565,45 @@ check "install_integration off: Home Assistant's custom_components is untouched 
   [ -z "$(ha_sh 'ls -A /ha/custom_components')" ]
 check "install_integration off: secrets.yaml is unchanged" [ "$(ha_sh 'cat /ha/secrets.yaml')" = "$HA_SECRET" ]
 stop_cleanly "under the Supervisor"
+
+echo "# phase 5b: assistant_access on, then off (same stub Supervisor)"
+# Fresh containers on the same volume: the admin profile from phase 1 is the one chosen.
+assistant_up() {
+  docker rm -f "$ADDON" >/dev/null
+  put_options "$1"
+  docker run -d --name "$ADDON" --network "$NET" --ip "$ADDON_IP" -v "$VOL:/data" \
+    -v "$HAVOL:/homeassistant" "${SEC[@]}" -e SUPERVISOR_TOKEN="$SV_TOKEN" "$IMAGE" >/dev/null
+  wait_ready "$1"
+}
+assistant_up options-assistant.json
+check "the log says assistant access was offered to Home Assistant" \
+  wait_log "openGym discovery: assistant access offered to Home Assistant (Model Context Protocol)" 120
+MCP_TOKEN=$(stub_log | sed -n 's/.*"service":"mcp","config":{"url":"http:\/\/local-opengym:8099\/mcp","token":"\(ogt_[A-Za-z0-9_-]*\)"}.*/\1/p' | tail -n 1)
+check "discovery POSTed {service mcp, url http://local-opengym:8099/mcp, an ogt_ token}" [ "${#MCP_TOKEN}" -eq 47 ]
+check "the assistant token never appears in the log" log_lacks "$MCP_TOKEN"
+check "assistant.json is 0600, owned by app" [ "$(in_addon stat -c '%a %u:%g' /data/gateway/assistant.json)" = "600 1000:1000" ]
+check "the log says the Coach now uses Home Assistant" \
+  wait_log "openGym gateway: Coach: now uses Home Assistant's AI Task entities" 120
+check "coach.json is 0600, owned by app" [ "$(in_addon stat -c '%a %u:%g' /data/gateway/coach.json)" = "600 1000:1000" ]
+COACH_KEY=$(in_addon sed -n 's/.*"key":"\([A-Za-z0-9_-]*\)".*/\1/p' /data/gateway/coach.json)
+check "the Coach key never appears in the log" log_lacks "${COACH_KEY:?}"
+client_phase assistant
+announced=$MCP_TOKEN
+stop_cleanly "assistant_access on"
+assistant_up options-assistant.json
+check "restarted: offered again" \
+  wait_log "openGym discovery: assistant access offered to Home Assistant (Model Context Protocol)" 120
+check "restarted: with the same token" \
+  [ "$(stub_log | grep -c -- "\"token\":\"$announced\"")" -eq 2 ]
+stop_cleanly "assistant_access on, restarted"
+assistant_up options-default.json
+check "off: the discovery was withdrawn (DELETE /discovery/<uuid>)" \
+  stub_has "{\"method\":\"DELETE\",\"url\":\"/discovery/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"auth\":\"Bearer $SV_TOKEN\",\"body\":null}" 120
+check "off: the earlier Coach settings are restored" \
+  wait_log "openGym gateway: Coach: the Home Assistant connection was removed and the earlier settings restored" 120
+client_phase assistant-off
+MCP_TOKEN=""
+stop_cleanly "assistant_access off"
 
 echo "# phase 6: install_integration on: the bundled integration goes into custom_components"
 # A fresh container on the same volumes, as after changing the option and restarting.

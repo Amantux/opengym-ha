@@ -29,6 +29,9 @@ panel_admin: false
 # Advertise to Home Assistant so the openGym integration is offered without typing anything.
 discovery:
   - opengym
+  # openGym's MCP server, for Home Assistant's Model Context Protocol integration. Only announced
+  # with assistant_access on.
+  - mcp
 # Needed for discovery (this add-on's own hostname, POST /discovery) and to read Home
 # Assistant's time zone. The default role is enough; nothing here manages other add-ons.
 hassio_api: true
@@ -59,7 +62,9 @@ options:
   allow_guest: false
   default_lang: ""
   install_integration: false
-  assistant_token: ""
+  assistant_access: false
+  assistant_profile: ""
+  coach_uses_home_assistant: false
 schema:
   # Leave blank unless you reach openGym directly through your own https reverse proxy, e.g.
   # https://gym.example.com (just the address: no path, query or user name). Blank means
@@ -86,8 +91,14 @@ schema:
   # HACS. A copy made this way is updated with the add-on; turning this off later removes
   # nothing.
   install_integration: bool
-  # An openGym API token (ogt_..., Settings -> Integrations -> API tokens) for an assistant that
-  # can only be given a web address, such as Home Assistant's Model Context Protocol
-  # integration. When set, the log shows a secret link at start; anyone on the host or a
-  # published port who has that link can do what the token allows. Blank = no link.
-  assistant_token: "password?"
+  # Offer openGym to Home Assistant's assistants (its Model Context Protocol integration, Home
+  # Assistant 2026.12 or newer): they can read one profile's routines, workouts and body weight,
+  # and create, change and delete routines. The add-on makes and keeps the key itself. Off takes
+  # it away again.
+  assistant_access: bool
+  # Which profile that is, by its openGym name. Blank = the only profile, otherwise the admin.
+  assistant_profile: "str?"
+  # Let openGym's AI Coach use Home Assistant's AI Task entities: no API key or address to
+  # enter. Needs the openGym integration and Home Assistant 2025.7 or newer. Off puts the Coach
+  # settings back as they were.
+  coach_uses_home_assistant: bool
