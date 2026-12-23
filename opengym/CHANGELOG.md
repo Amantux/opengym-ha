@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - In a workout the Coach button now sits beside the exercise’s ⋯ instead of floating over the page. The separate chat button is gone there; it stays on the other screens.
 - Create a Timer helper `timer.opengym_rest` and the rest countdown drives it, so Home Assistant automations can react when a rest ends. See the documentation.
