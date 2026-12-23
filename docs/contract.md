@@ -339,6 +339,13 @@ These are upstream's internals, and **nothing checks them on an upstream sync**,
 moved selector degrades the button (chat only, or hidden) and must not block a release. To check
 after a sync, tap it in a workout.
 
+### 6.5 The rest timer (`gateway/web/ha-rest.js`)
+
+Page-side only, under ingress. Mirrors openGym's rest bar (`#timer.rest`) to the Timer helper
+`timer.opengym_rest` with the signed-in session of the surrounding Home Assistant page: `start`
+with the seconds left, `pause`, `cancel` on an early skip. A rest that runs out finishes in Home
+Assistant by itself. No helper, no calls. Like §6.4 it reads upstream markup: check after a sync.
+
 ## 7. Integration API (`/ha/v1`)
 
 Auth: `Authorization: Bearer <integration token>` compared in constant time; missing/wrong →

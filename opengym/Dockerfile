@@ -94,11 +94,12 @@ COPY --from=web /usr/share/nginx/html/ /usr/share/nginx/html/
 # appears in prose (openGym 1.4.5 has it in a script comment, 'a script in <head>').
 COPY gateway/web/ha-ingress.js /usr/share/nginx/html/ha-ingress.js
 COPY gateway/web/ha-coach.js /usr/share/nginx/html/ha-coach.js
+COPY gateway/web/ha-rest.js /usr/share/nginx/html/ha-rest.js
 RUN node -e '\
   const fs = require("fs"); const f = "/usr/share/nginx/html/index.html"; \
   const html = fs.readFileSync(f, "utf8"); const re = /^<head>[ \t]*$/gm; const n = (html.match(re) || []).length; \
   if (n !== 1) { console.error(`index.html: expected one <head> element, found ${n}`); process.exit(1); } \
-  fs.writeFileSync(f, html.replace(re, h => `${h}\n<script src="./ha-ingress.js?v=${process.argv[1]}"></script>\n<script src="./ha-coach.js?v=${process.argv[1]}"></script>`));' \
+  fs.writeFileSync(f, html.replace(re, h => `${h}\n<script src="./ha-ingress.js?v=${process.argv[1]}"></script>\n<script src="./ha-coach.js?v=${process.argv[1]}"></script>\n<script src="./ha-rest.js?v=${process.argv[1]}"></script>`));' \
   "${BUILD_VERSION}"
 COPY --from=web /etc/nginx/templates/default.conf.template /etc/opengym/nginx/default.conf.template
 # Root's, like the template: the web stage wrote it as its unprivileged user, and root renders it.

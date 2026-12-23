@@ -1,5 +1,8 @@
 // openGym inside Home Assistant: the AI Coach one tap away (docs/contract.md §6.4).
 //
+// In a workout the button sits in the exercise's own title row, beside its ⋯, so it covers
+// nothing; only if that row cannot be found does it float like on the other screens.
+//
 // openGym reaches its Coach from a small button on Plan and, in a workout, from an exercise's ⋯
 // menu. This script, loaded beside the app, adds a button above the tab bar: on the main screens
 // and the routine editor it opens the Coach chat; during a workout it opens openGym's own "Ask the
@@ -29,6 +32,9 @@
     '#og-coach .og-chat{padding:0;width:48px;background:var(--surface-raised,#2c2c2e);color:var(--acc-ink,#30d158)}',
     '#og-coach .og-chat[hidden]{display:none}',
     '#og-coach button:focus-visible{outline:2px solid var(--label,#fff);outline-offset:2px}',
+    '#og-coach-row{display:inline-flex;flex:none;margin-inline-end:8px}',
+    '#og-coach-row button{display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:0;border-radius:22px;cursor:pointer;background:var(--surface-raised,#2c2c2e);color:var(--acc-ink,#30d158)}',
+    '#og-coach-row svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}',
     '#og-coach svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}',
     'body.totop-on #og-coach{bottom:calc(132px + var(--sab,0px))}',
     'body.resting #og-coach{bottom:calc(172px + var(--sab,0px))}',
@@ -63,7 +69,7 @@
   var busy = false;
   var raw = null;
   var saved = {};
-  var box, main, chat;
+  var box, main, chat, row;
 
   function state() {
     try {
@@ -107,14 +113,35 @@
     return document.querySelector('#tabbar') ? 'chat' : null;
   }
 
+  function currentIndex(entries) {
+    var A = activeWorkout(state());
+    return A && Number.isInteger(A.cur) ? Math.min(Math.max(A.cur, 0), entries.length - 1) : 0;
+  }
+
+  // Put the workout button beside the current exercise's ⋯. False when there is no such row.
+  function dock(m) {
+    var more = null;
+    if (m === 'workout') {
+      var entries = activeWorkout(state()).entries;
+      more = moreButton(currentIndex(entries), true);
+    }
+    if (!more || !more.parentNode) {
+      if (row.parentNode) row.parentNode.removeChild(row);
+      return false;
+    }
+    if (row.nextSibling !== more || row.parentNode !== more.parentNode) more.parentNode.insertBefore(row, more);
+    return true;
+  }
+
   function update() {
     if (!box) return;
     var m = mode();
-    box.hidden = !m;
+    var docked = dock(m);
+    box.hidden = !m || docked;
     chat.hidden = m !== 'workout';
     var label = m === 'workout' ? 'Ask the Coach about this exercise' : 'Chat with the Coach';
     if (main.getAttribute('aria-label') !== label) main.setAttribute('aria-label', label);
-    document.body.classList.toggle('og-coach-on', !!m);
+    document.body.classList.toggle('og-coach-on', !!m && !docked);
     document.body.classList.toggle('og-coach-focus', m === 'workout' && !!document.querySelector('.focus-view'));
   }
 
@@ -194,7 +221,7 @@
     var S = state();
     var A = activeWorkout(S);
     var entries = (A && A.entries) || [];
-    var cur = A && Number.isInteger(A.cur) ? Math.min(Math.max(A.cur, 0), entries.length - 1) : 0;
+    var cur = currentIndex(entries);
     // The exercise you are on, else the first one with sets left.
     var order = setsLeft(entries[cur]) ? [cur] : [];
     entries.forEach(function (e, i) { if (i !== cur && setsLeft(e)) order.push(i); });
@@ -249,6 +276,13 @@
     main = button('og-main', ICON_SPARK, 'Coach');
     main.addEventListener('click', guard(function () { if (mode() === 'workout') askAboutExercise(); else openChat(); }));
     chat.addEventListener('click', guard(openChat));
+    row = document.createElement('span');
+    row.id = 'og-coach-row';
+    var inline = button('og-inline', ICON_SPARK);
+    inline.setAttribute('aria-label', 'Ask the Coach about this exercise');
+    inline.title = 'Ask the Coach';
+    inline.addEventListener('click', guard(askAboutExercise));
+    row.appendChild(inline);
     box.appendChild(chat);
     box.appendChild(main);
     document.body.appendChild(box);
