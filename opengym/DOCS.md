@@ -348,6 +348,25 @@ Assistant connects.
   If you pick another provider in openGym afterwards, it stays. An OpenAI-compatible endpoint of
   your own **with a key** is never replaced (openGym would delete the key); the add-on log says so.
 
+## Rest timer in Home Assistant
+
+Create a **Timer** helper named `opengym_rest` (Settings → Devices & services → Helpers), so its
+entity id is `timer.opengym_rest`. While openGym is open from the sidebar, each rest starts,
+pauses and cancels that timer, and Home Assistant counts it down even if the phone locks. For a
+notification when the rest is over:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: timer.finished
+    event_data:
+      entity_id: timer.opengym_rest
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      message: Rest's over. Next set!
+```
+
 ## MCP (AI assistants)
 
 openGym can hand its tools to an AI assistant over **MCP**: read your routines, workouts and body

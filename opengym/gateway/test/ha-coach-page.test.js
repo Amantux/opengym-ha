@@ -161,3 +161,15 @@ test('without the sheet it opens the chat: no elements, nothing left, or not agr
   }
   assert.deepEqual(log, []);
 });
+
+test('in a workout it sits beside the exercise\'s ⋯, covering nothing', async () => {
+  const p = await page({ href: `${INGRESS}#/workout`, state: workout([false]), dom: { '.whdr': element('div') } });
+  const header = { children: [], insertBefore(node, before) { this.children = [node, before]; node.parentNode = this; node.nextSibling = before; } };
+  const more = { parentNode: header };
+  p.table['.focus-card-header [data-icon="more"], .exhd [data-icon="more"]'] = { closest: s => (s === '[inert]' ? null : more) };
+  p.tick();
+  assert.equal(header.children[1], more);
+  assert.equal(header.children[0].id, 'og-coach-row');
+  assert.equal(p.box.hidden, true, 'no floating button');
+  assert.ok(!p.classes.has('og-coach-on'));
+});
