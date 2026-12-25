@@ -8,6 +8,9 @@
 - New event `opengym_personal_record` when a finished workout sets personal records, with each exercise, weight and reps. The Last workout sensor lists them too. See the documentation.
 - Home Assistant's conversation agents can use new **openGym** tools that act for the person speaking: hear your training summary, log your body weight, and list or switch your gym. They never delete anything and only work where Home Assistant knows who you are (the app or a signed-in browser). See the documentation.
 - A separate **openGym (shared device)** choice is for a voice device nobody is signed in on. It does nothing until you set it up under the openGym integration's **Configure → Shared voice devices**: tie a voice device to one person, choose who may be named on a shared device, and optionally give them a PIN. When you say no name, it acts for the one of them who is working out right now (or the only one you chose) and asks "Who is this for?" otherwise; a PIN is still asked for. The documentation explains what each protects against.
+- With **AI Coach uses Home Assistant**, each person is now asked before their training goes to Home Assistant's AI: the first time they open the Coach from the sidebar, a sheet names the AI and the integration behind it. Nothing of theirs is sent until they agree, they are asked again if Home Assistant switches to another AI, and the **Home Assistant AI** button on the Coach screen lets them withdraw. openGym did not ask on this path before.
+- The Coach on Home Assistant's AI gets answers in the right shape more often: the add-on checks each answer and asks Home Assistant again (up to twice) when it does not fit, and an answer cut off mid-way is reported as such.
+- When Home Assistant is restarting or its AI is unavailable, an automatic Coach review is now tried again 15 minutes later instead of being skipped until the next one, and the Coach says to try again in a little while.
 
 ## 0.5.1
 
