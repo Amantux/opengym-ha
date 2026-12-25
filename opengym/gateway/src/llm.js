@@ -11,6 +11,13 @@ export const LLM_PATH = '/ha/llm';
 // The model name that means "Home Assistant's preferred AI Task entity".
 export const DEFAULT_MODEL = 'default';
 const ENTITY_ID = /^ai_task\.[a-z0-9_]{1,120}$/;
+// Upstream's Coach handle (coach/handle.js: 16 base64url characters) and profile ids.
+const HANDLE = /^[A-Za-z0-9_-]{1,64}$/;
+const PROFILE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+// How upstream's prompt.js buildPromptParts starts the user message: the payload, compact JSON on
+// one line, in a fence. Anything else (a test run, an upstream that changed the format) has no
+// handle, and the request is then nobody's.
+const PAYLOAD_HEAD = '## Payload\n\n```json\n';
 const MAX_BODY = 4 * 1024 * 1024;
 
 const NOT_CONNECTED = 'Home Assistant is not asking for work yet. Check that the openGym integration is set up and up to date (restart Home Assistant after an add-on update), then try again in a minute.';
@@ -33,13 +40,31 @@ export function instructionsFor(body) {
   return parts.join('\n\n');
 }
 
+/** The handle in the payload's `meta.profile` (upstream payload.js build), or null. Only the first
+ *  line after the fence is read and parsed whole, so nothing a person typed (a JSON string inside
+ *  the payload, the repair round after it) can stand in for it. */
+export function handleOf(body) {
+  const asked = (Array.isArray(body?.messages) ? body.messages : []).filter(m => m?.role === 'user');
+  if (asked.length !== 1) return null;
+  const text = textOf(asked[0].content);
+  if (!text.startsWith(PAYLOAD_HEAD)) return null;
+  const end = text.indexOf('\n', PAYLOAD_HEAD.length);
+  if (end < 0 || !text.startsWith('\n```', end)) return null;
+  let payload;
+  try { payload = JSON.parse(text.slice(PAYLOAD_HEAD.length, end)); } catch { return null; }
+  const handle = payload?.meta?.profile;
+  return typeof handle === 'string' && HANDLE.test(handle) ? handle : null;
+}
+
 const apiError = (res, status, message) => sendJson(res, status, { error: { message } });
 
 /**
  * `key()`: the secret openGym's Coach was given, or null when the option is off.
+ * `profileFor(handle)`: the uid of the one enabled profile with that Coach handle, or null; asked
+ * once per request, so a profile disabled since is nobody. Any failure is null too.
  * `holdMs` / `staleMs` / `answerMs` are injectable for tests.
  */
-export function createLlmBridge({ enabled, key, holdMs = 25_000, staleMs = 60_000, answerMs = 10 * 60_000, now = () => Date.now() }) {
+export function createLlmBridge({ enabled, key, profileFor = async () => null, holdMs = 25_000, staleMs = 60_000, answerMs = 10 * 60_000, now = () => Date.now() }) {
   const queue = [];                 // jobs not yet handed to Home Assistant
   const jobs = new Map();           // id -> job, until answered or given up
   const pollers = new Set();        // held polls, waiting for a job
@@ -82,6 +107,16 @@ export function createLlmBridge({ enabled, key, holdMs = 25_000, staleMs = 60_00
     if (!instructions) return apiError(res, 422, 'the request has no messages');
     if (model !== DEFAULT_MODEL && !entities.includes(model)) return apiError(res, 422, 'that is not one of Home Assistant\'s AI Task entities; pick another in the Coach settings');
 
+    // Whose request this is, for the Home Assistant readings the integration may add (contract
+    // §6.3). Null when it cannot be told; the integration then adds none.
+    let profile = null;
+    const handle = handleOf(body);
+    if (handle) {
+      try { profile = await profileFor(handle); } catch { profile = null; }
+      if (typeof profile !== 'string' || !PROFILE_ID.test(profile)) profile = null;
+      if (res.destroyed) return; // openGym gave up while that was asked
+    }
+
     const id = crypto.randomUUID();
     const outcome = await new Promise(resolve => {
       const done = value => {
@@ -93,7 +128,7 @@ export function createLlmBridge({ enabled, key, holdMs = 25_000, staleMs = 60_00
       };
       const timer = setTimeout(() => done({ error: 'Home Assistant did not answer in time' }), answerMs);
       res.on('close', () => done(null)); // openGym gave up
-      const job = { id, model: model === DEFAULT_MODEL ? null : model, instructions };
+      const job = { id, model: model === DEFAULT_MODEL ? null : model, instructions, profile };
       jobs.set(id, { done });
       queue.push(job);
       dispatch();

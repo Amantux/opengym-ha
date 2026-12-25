@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The AI Coach on Home Assistant's AI can now see readings you choose, such as sleep, resting heart rate or steps, so it can suggest a lighter day after a short night. Pick the entities under the openGym integration's **Configure**. Off unless you pick some, and only while openGym has a single profile. The readings go to whichever AI your AI Task entity uses.
+- The AI Coach on Home Assistant's AI can now see readings you choose, such as sleep, resting heart rate or steps, so it can suggest a lighter day after a short night. Each profile has its own list, picked under the openGym integration's **Configure**, and a Coach request gets only the readings of the profile that asked. Off unless you pick some. The readings go to whichever AI your AI Task entity uses.
 - Each profile gets a Home Assistant calendar of its planned sessions (from openGym's own schedule), so dashboards and assistants can answer "what am I training tomorrow?". Finished workouts of the last 90 days appear only for someone who shares them in openGym's own calendar feed (Settings → Integrations → Calendar feed), since everyone in Home Assistant can see every profile's calendar. See the documentation.
 - New **Workout in progress** binary sensor for each profile, with when the workout started, for automations like gym lights or music. It turns on within a few seconds of a workout starting, and off within seconds when the workout is finished or closed. It shows only that someone is training, never what. See the documentation.
 - New event `opengym_personal_record` when a finished workout sets personal records, with each exercise, weight and reps. The Last workout sensor lists them too. See the documentation.

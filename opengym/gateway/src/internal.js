@@ -60,6 +60,15 @@ export function createInternalClient({ socketPath, timeoutMs = 10_000 }) {
       return json.token;
     },
 
+    /** POST /internal/coach-profile -> the uid of the one enabled profile with this Coach handle,
+     *  or null (unknown, disabled, or a handle the api refuses). */
+    async coachProfile(handle) {
+      const { status, json } = await call(socketPath, 'POST', '/internal/coach-profile', { handle }, timeoutMs);
+      if (status === 404 || status === 400) return null;
+      if (status !== 200 || !json || typeof json.uid !== 'string' || !json.uid) throw new InternalUnavailable();
+      return json.uid;
+    },
+
     /** GET /internal/users -> [{ id, name, admin, disabled, ha, live }]. */
     async users() {
       const { status, json } = await call(socketPath, 'GET', '/internal/users', undefined, timeoutMs);

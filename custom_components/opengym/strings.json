@@ -43,8 +43,21 @@
   "options": {
     "step": {
       "init": {
-        "title": "Home Assistant context for the AI Coach",
-        "description": "Pick entities whose current readings (sleep, resting heart rate, HRV, steps, a readiness score, ...) are added to what openGym's AI Coach is told, so it can adapt the day's plan. They are added for the openGym profile **{profile}** only, and only while openGym has this one profile: a Coach request does not say whose it is, so with two or more profiles nothing is added. Only the entities you pick are read, and only their state, unit, name and when they last changed (at most 20).\n\n**These readings are sent to whichever AI your AI Task entity uses.** Leave the list empty to send none.",
+        "title": "openGym options",
+        "menu_options": {
+          "coach_context": "Home Assistant readings for the AI Coach"
+        }
+      },
+      "coach_context": {
+        "title": "Home Assistant readings for the AI Coach",
+        "description": "Each openGym profile has its own list of entities. Pick the profile whose list you want to change.",
+        "data": {
+          "profile": "Profile"
+        }
+      },
+      "coach_context_entities": {
+        "title": "Home Assistant readings for {profile}",
+        "description": "Pick entities whose current readings (sleep, resting heart rate, HRV, steps, a readiness score, ...) are added to what openGym's AI Coach is told when **{profile}** asks it, so it can adapt the day's plan. They go with this profile's Coach requests only, never with another profile's. Only the entities you pick are read, and only their state, unit, name and when they last changed (at most 20).\n\n**These readings are sent to whichever AI your AI Task entity uses.** Leave the list empty to send none.",
         "data": {
           "entities": "Entities"
         }
@@ -52,8 +65,8 @@
     },
     "abort": {
       "coach_not_here": "Only the openGym add-on's entry answers the AI Coach, so there is nothing to set here.",
-      "not_loaded": "openGym is not loaded. Check that the add-on is running, then try again.",
-      "several_profiles": "openGym has more than one profile, and a Coach request does not say whose it is, so no Home Assistant readings are added to it. This works only while openGym has exactly one profile."
+      "not_loaded": "openGym is not loaded or not answering. Check that the add-on is running, then try again.",
+      "no_profiles": "openGym has no enabled profile yet. Open openGym once, then try again."
     }
   },
   "entity": {

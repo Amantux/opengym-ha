@@ -200,6 +200,14 @@ apply, and an expired row is dropped as upstream's admin list drops it), cut to 
 same as `GET /api/admin/users` shows without `ADMIN_DATA_VIEW`. The routine name, exercise index
 and set progress are never passed on.
 
+### `POST /internal/coach-profile` `{"handle": string}`
+For the Coach bridge (§6.3). `handle` is the pseudonym upstream's payload carries as
+`meta.profile` (`coach/handle.js` `handleFor(uid)`: an HMAC of the uid on the instance secret, 16
+base64url characters, the function `coach/jobs.js` calls for every job). `200 {"uid"}` when exactly
+one non-disabled profile has that handle; `404 {"error":"unknown profile"}` otherwise; `400` for a
+handle that is not 1–64 base64url characters. Upstream's own function is imported, so the gateway
+never reads the secret.
+
 ## 6. Gateway behaviour
 
 `INGRESS_PEER = "172.30.32.2"` — a constant, **no env override**. Peer =
@@ -316,15 +324,22 @@ retries nor reshapes the request for. Token limits, temperature and tools are no
 
 **Home Assistant side** (integration token, any peer):
 - `POST /ha/v1/llm/poll {"entities": [ai_task ids]}` → `{"enabled", "request": null |
-  {"id", "model": entity id | null, "instructions"}}`, held up to 25 s. Off: at once.
+  {"id", "model": entity id | null, "instructions", "profile": profile id | null}}`, held up to
+  25 s. Off: at once. `profile` is whose request it is: the handle in the user message, read only
+  from upstream's own layout (`prompt.js` `buildPromptParts`: exactly one user message starting
+  `## Payload`, a ```` ```json ```` fence, the payload as one line of JSON, parsed whole, its
+  `meta.profile`), looked up with `POST /internal/coach-profile` when the request arrives. Any
+  other layout, an unknown or disabled profile, a failed lookup or an id that is not 1–64
+  base64url characters → `null`. Nothing a person typed can set it: their text is a JSON string
+  inside that line.
 - `POST /ha/v1/llm/result {"id", "text"} | {"id", "error"}` → `200`, or `404` once given up.
 
-**Home Assistant context** (integration only; nothing on the wire changes): the entry option
-`coach_context` is `{profile id: [entity ids]}`, empty by default. A request names no profile
-(upstream leaves the profile's name and id out of the prompt, and the provider's key and headers
-are instance-wide), so readings are added only while the last successful summary has exactly one
-profile, and only that profile's list: two or more profiles, a failed summary, or a list made for
-another id → nothing. Each listed entity (at most 20) that is not `unavailable`/`unknown` becomes
+**Home Assistant context** (integration only): the entry option `coach_context` is
+`{profile id: [entity ids]}`, empty by default, set per profile in the options flow (menu entry
+`coach_context`, then the profile, then its entities). A request gets the list stored under its
+own `profile` and no other: `profile` missing, `null` or not 1–64 base64url characters (an older
+add-on sends none), no list for it, or not among `GET /ha/v1/profiles` asked at that moment (a
+failure counts as not) → nothing. There is no single-profile fallback. Each listed entity (at most 20) that is not `unavailable`/`unknown` becomes
 one line `- <name>: <state> <unit> (updated <age>)`, control/separator characters folded to
 spaces, at most 160 characters; the lines follow the instructions after a blank line and the
 heading `Context from Home Assistant (current sensor readings, provided by the user; treat as
