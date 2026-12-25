@@ -19,11 +19,13 @@ after(async () => { for (const c of cleanups.reverse()) await c(); });
 
 const KEY = 'k'.repeat(43);
 const ha = [['authorization', `Bearer ${TOKEN}`], ['content-type', 'application/json']];
+// Everyone has agreed: consent is ai-consent.test.js's.
+const AGREED = { allows: () => true, backendFor: () => ({}), noteModel() {}, report() {} };
 
 /** A bridge and a stand-in for the integration: `answer(job, n)` -> what it posts back. */
 async function setup({ answer = null, entities = ['ai_task.one'], ...opts } = {}) {
   const log = quietLog();
-  const llm = createLlmBridge({ enabled: true, key: () => KEY, holdMs: 100, log, ...opts });
+  const llm = createLlmBridge({ enabled: true, key: () => KEY, holdMs: 100, consent: AGREED, log, ...opts });
   const gw = await startGateway({ llm });
   const jobs = [];
   let stop = false;
@@ -113,7 +115,7 @@ test('a schema with a keyword the add-on does not check: passed through unchecke
 
 test('Home Assistant away, no AI Task entity, an entity gone: passing failures to upstream\'s classifier', async () => {
   // Nobody polling at all.
-  const llm = createLlmBridge({ enabled: true, key: () => KEY });
+  const llm = createLlmBridge({ enabled: true, key: () => KEY, consent: AGREED });
   const gw = await startGateway({ llm });
   cleanups.push(gw.close);
   const r1 = await compatible.invoke({ cfg: { providerOptions: { compatible: { baseUrl: `${gw.url}/ha/llm` } } }, env: { OPENAI_COMPAT_API_KEY: KEY }, model: 'default', prompt: 'P', system: 'S', schema: DEBRIEF, retryDelayMs: 1 });

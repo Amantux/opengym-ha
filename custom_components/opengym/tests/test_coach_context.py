@@ -264,7 +264,7 @@ async def test_serve_loop_attaches_only_the_requesting_profiles_readings(hass, a
     told: dict[str, str] = {}
     done = asyncio.Event()
 
-    async def poll(self, entities):
+    async def poll(self, entities, backends=None, preferred=None):
         if queue:
             return queue.pop()
         await asyncio.sleep(3600)

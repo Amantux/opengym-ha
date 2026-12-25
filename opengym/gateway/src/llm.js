@@ -33,8 +33,14 @@ const PASSING = 503;
 const FINAL = 422;
 const NOT_CONNECTED = 'Home Assistant is not asking for work yet. Check that the openGym integration is set up and up to date (restart Home Assistant after an add-on update), then try again in a minute.';
 const NO_AI_TASK = 'Home Assistant has no AI Task entity. Add one of its AI integrations (Settings, Devices & services) with an AI task, on Home Assistant 2025.7 or newer.';
+const NO_BACKEND = 'Home Assistant has not said which AI Task entity it would use. Set a preferred one under Settings, System, AI tasks, and keep the openGym integration up to date.';
+const NOT_ASKED = 'Home Assistant AI: not agreed to for this profile yet. Open openGym from the Home Assistant sidebar to read where the Coach sends your data, and agree there.';
 const OPENGYM_DOWN = 'openGym could not say whose request this is; try again in a minute.';
 const TIMED_OUT = 'Home Assistant did not answer in time';
+
+// "Test the Coach" (upstream api/coach/jobs.js testRun): the one request with no profile behind
+// it, and nothing of anybody's in it. Matched whole, so nothing else passes as one.
+export const TEST_PROMPT = 'Reply with exactly this JSON object and nothing else: {"coach_contract":1,"ok":true}';
 
 // The add-on's own repair rounds for an answer of the wrong shape, before upstream's one.
 const MAX_REPAIRS = 2;
@@ -72,6 +78,12 @@ export function repairFor(instructions, judged) {
     + '\n\nAnswer again: only the corrected JSON object, matching the JSON Schema above.';
 }
 
+/** Whether this is upstream's "Test the Coach" request. */
+export function isTestRun(body) {
+  const asked = (Array.isArray(body?.messages) ? body.messages : []).filter(m => m?.role === 'user');
+  return asked.length === 1 && textOf(asked[0].content) === TEST_PROMPT;
+}
+
 /** The handle in the payload's `meta.profile` (upstream payload.js build), or null. Only the first
  *  line after the fence is read and parsed whole, so nothing a person typed (a JSON string inside
  *  the payload, the repair round after it) can stand in for it. */
@@ -94,11 +106,13 @@ const apiError = (res, status, message) => sendJson(res, status, { error: { mess
  * `key()`: the secret openGym's Coach was given, or null when the option is off.
  * `profileFor(handle)`: the uid of the one enabled profile with that Coach handle, or null; asked
  * once per request, so a profile disabled since is nobody.
+ * `consent`: ai-consent.js createAiConsent(); a request of a profile without a current yes is
+ * never handed to Home Assistant.
  * `holdMs` / `staleMs` / `answerMs` / `repairMs` are injectable for tests. `answerMs` is longer
  * than upstream's own ten-minute job budget (jobs.js TIMEOUT_MS), so it is upstream that gives up
  * first and says "took too long"; `repairMs` is when the add-on stops starting repair rounds.
  */
-export function createLlmBridge({ enabled, key, profileFor = async () => null, holdMs = 25_000, staleMs = 60_000, answerMs = 10.5 * 60_000, repairMs = 8 * 60_000, minRepairMs = 30_000, now = () => Date.now(), log = console }) {
+export function createLlmBridge({ enabled, key, profileFor = async () => null, consent = null, holdMs = 25_000, staleMs = 60_000, answerMs = 10.5 * 60_000, repairMs = 8 * 60_000, minRepairMs = 30_000, now = () => Date.now(), log = console }) {
   const queue = [];                 // jobs not yet handed to Home Assistant
   const jobs = new Map();           // id -> job, until answered or given up
   const pollers = new Set();        // held polls, waiting for a job
@@ -167,9 +181,10 @@ export function createLlmBridge({ enabled, key, profileFor = async () => null, h
     if (!instructions) return apiError(res, FINAL, 'the request has no messages');
     if (model !== DEFAULT_MODEL && !entities.includes(model)) return apiError(res, FINAL, 'that is not one of Home Assistant\'s AI Task entities; pick another in the Coach settings');
     const entity = model === DEFAULT_MODEL ? null : model;
+    consent?.noteModel(entity);
 
-    // Whose request this is, from the ORIGINAL request (contract §6.3), for the Home Assistant
-    // readings the integration may add. Null when it cannot be told.
+    // Whose request this is, from the ORIGINAL request (contract §6.3): for the consent below and
+    // for the Home Assistant readings the integration may add. Null when it cannot be told.
     let profile = null;
     const handle = handleOf(body);
     if (handle) {
@@ -178,6 +193,13 @@ export function createLlmBridge({ enabled, key, profileFor = async () => null, h
       }
       if (typeof profile !== 'string' || !PROFILE_ID.test(profile)) profile = null;
       if (res.destroyed) return; // openGym gave up while that was asked
+    }
+
+    // Nothing leaves for Home Assistant without the person's yes to the entity that would answer.
+    // Without a consent store nobody has said yes (fail closed); nor has nobody (a null profile).
+    if (!isTestRun(body) && !consent?.allows(profile, entity)) {
+      if (!consent?.backendFor(entity)) return apiError(res, PASSING, NO_BACKEND);
+      return apiError(res, FINAL, NOT_ASKED);
     }
 
     const format = body.response_format;
@@ -233,10 +255,11 @@ export function createLlmBridge({ enabled, key, profileFor = async () => null, h
     });
   }
 
-  /** POST /ha/v1/llm/poll {entities}: held until there is work, or holdMs. */
+  /** POST /ha/v1/llm/poll {entities, backends, preferred}: held until there is work, or holdMs. */
   async function poll(req, res, body) {
     if (!enabled) return sendJson(res, 200, { enabled: false, request: null });
     entities = (Array.isArray(body?.entities) ? body.entities : []).filter(e => typeof e === 'string' && ENTITY_ID.test(e)).slice(0, 50);
+    consent?.report(body);
     seenAt = now();
     const job = await new Promise(resolve => {
       const give = value => {

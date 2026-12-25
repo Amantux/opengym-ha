@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createGateway, createHttpServer } from './gateway.js';
+import { createAiConsent } from './ai-consent.js';
 import { createAssistant } from './assistant.js';
 import { createCoach } from './coach.js';
 import { loadCalendarLib } from './calendar.js';
@@ -65,7 +66,8 @@ const assistant = createAssistant({ ...readAssistantOptions(optionsFile), stateD
 const port = env.GATEWAY_PORT ? Number(env.GATEWAY_PORT) : 8099;
 const coachOn = readCoachOption(optionsFile);
 const coach = createCoach({ enabled: coachOn, stateDir, internal, apiUrl, baseUrl: `http://127.0.0.1:${port}${LLM_PATH}` });
-const llm = createLlmBridge({ enabled: coachOn, key: coach.key, profileFor: handle => internal.coachProfile(handle) });
+const consent = createAiConsent({ stateDir });
+const llm = createLlmBridge({ enabled: coachOn, key: coach.key, profileFor: handle => internal.coachProfile(handle), consent });
 // openGym may still be starting, or have no admin profile yet.
 coach.reconcile();
 setInterval(coach.reconcile, 30_000).unref();
@@ -84,6 +86,7 @@ const handler = createGateway({
   internal,
   assistant,
   llm,
+  aiConsent: { store: consent, enabled: coachOn },
   effectiveRoutineId,
   libraryName,
   gymLib,

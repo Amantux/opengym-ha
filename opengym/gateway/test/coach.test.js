@@ -19,8 +19,10 @@ const KEY = 'k'.repeat(43);
 const ha = [['authorization', `Bearer ${TOKEN}`], ['content-type', 'application/json']];
 const app = [['authorization', `Bearer ${KEY}`], ['content-type', 'application/json']];
 
+// Everyone has agreed, unless a test brings the real consent store (ai-consent.test.js).
+const AGREED = { allows: () => true, backendFor: () => ({}), noteModel() {}, report() {} };
 async function bridge({ enabled = true, ...opts } = {}, gatewayOpts = {}) {
-  const llm = createLlmBridge({ enabled, key: () => (enabled ? KEY : null), holdMs: 100, ...opts });
+  const llm = createLlmBridge({ enabled, key: () => (enabled ? KEY : null), holdMs: 100, consent: AGREED, ...opts });
   const gw = track(await startGateway({ llm, ...gatewayOpts }));
   const poll = (entities = ['ai_task.one']) => request(gw.url, { method: 'POST', path: '/ha/v1/llm/poll', headers: ha, body: JSON.stringify({ entities }) }).then(json);
   const result = body => request(gw.url, { method: 'POST', path: '/ha/v1/llm/result', headers: ha, body: JSON.stringify(body) });

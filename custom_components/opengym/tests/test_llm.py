@@ -10,6 +10,7 @@ import pytest
 
 from homeassistant.const import ATTR_SUPPORTED_FEATURES
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.opengym import llm
 
@@ -68,14 +69,29 @@ async def test_preferred_entity_reads_ai_task_preferences(hass):
     assert llm.preferred_entity(hass) == "ai_task.chat"
 
 
+async def test_backends_name_the_entity_and_the_integration_behind_it(hass):
+    registry = er.async_get(hass)
+    entry = registry.async_get_or_create("ai_task", "openai_conversation", "abc", suggested_object_id="chat")
+    hass.states.async_set(entry.entity_id, "unknown", {**WRITES, "friendly_name": "Chat\nbot"})
+    hass.states.async_set("ai_task.loose", "unknown", WRITES)
+    backends = llm.ai_task_backends(hass, [entry.entity_id, "ai_task.loose"])
+    # Not loaded in this test, so the integration is named by its domain.
+    assert backends == [
+        {"entity_id": entry.entity_id, "platform": "openai_conversation", "label": "Chat bot (openai_conversation)"},
+        {"entity_id": "ai_task.loose", "platform": "", "label": "loose"},
+    ]
+
+
 async def test_add_on_entry_runs_a_request_until_unloaded(hass, aioclient_mock):
     aioclient_mock.get(SUMMARY_URL, json=summary())
     hass.states.async_set("ai_task.chat", "unknown", WRITES)
     asked = asyncio.Event()
     answered = asyncio.Event()
+    polled: list[tuple] = []
     queue = [{"enabled": True, "request": {"id": "a", "instructions": "Plan", "model": "ai_task.chat"}}]
 
-    async def poll(self, entities):
+    async def poll(self, entities, backends=None, preferred=None):
+        polled.append((entities, backends, preferred))
         if queue:
             return queue.pop()
         asked.set()
@@ -97,3 +113,4 @@ async def test_add_on_entry_runs_a_request_until_unloaded(hass, aioclient_mock):
             await answered.wait()
             await asked.wait()
         assert await hass.config_entries.async_unload(entry.entry_id)
+    assert polled[0] == (["ai_task.chat"], [{"entity_id": "ai_task.chat", "platform": "", "label": "chat"}], None)

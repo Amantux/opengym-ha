@@ -31,6 +31,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_COACH_CONTEXT
@@ -83,6 +84,35 @@ def preferred_entity(hass: HomeAssistant) -> str | None:
     preferences = hass.data.get(DATA_PREFERENCES)
     entity_id = getattr(preferences, "gen_data_entity_id", None)
     return entity_id if isinstance(entity_id, str) else None
+
+
+def _integration_name(hass: HomeAssistant, domain: str) -> str:
+    try:
+        from homeassistant.loader import async_get_loaded_integration  # noqa: PLC0415
+
+        return async_get_loaded_integration(hass, domain).name
+    except Exception:  # noqa: BLE001 - not loaded, or no such integration: its domain will do
+        return domain
+
+
+def ai_task_backends(hass: HomeAssistant, entity_ids: list[str]) -> list[dict[str, str]]:
+    """Each entity with who provides it, for the add-on's consent sheet.
+
+    The label names the entity and the integration behind it ("Chat (OpenAI)"),
+    so a person can tell where their data would go; the platform is what makes
+    a yes for one integration's entity no yes for another's.
+    """
+    registry = er.async_get(hass)
+    backends = []
+    for entity_id in entity_ids:
+        entry = registry.async_get(entity_id)
+        platform = entry.platform if entry else ""
+        state = hass.states.get(entity_id)
+        name = state.name if state is not None and isinstance(state.name, str) and state.name else entity_id
+        provider = _integration_name(hass, platform) if platform else ""
+        label = f"{_one_line(name, 60)} ({_one_line(provider, 60)})" if provider else _one_line(name, 60)
+        backends.append({"entity_id": entity_id, "platform": platform, "label": label})
+    return backends
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -232,7 +262,10 @@ async def async_serve_coach(
         try:
             if len(running) >= _AT_ONCE:
                 await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
-            data = await client.async_llm_poll(ai_task_entities(hass))
+            entities = ai_task_entities(hass)
+            data = await client.async_llm_poll(
+                entities, ai_task_backends(hass, entities), preferred_entity(hass)
+            )
             if not data.get("enabled"):
                 wait = DISABLED_WAIT
             elif isinstance(request := data.get("request"), dict):
