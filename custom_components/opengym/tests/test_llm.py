@@ -40,7 +40,7 @@ async def test_answers_and_errors_are_posted_back(hass):
         await llm._answer(hass, client, {"id": "d", **ask})
     answers = [c.args[0] for c in client.async_llm_result.call_args_list]
     assert answers[0] == {"id": "a", "text": "hello"}
-    assert answers[1] == {"id": "b", "error": "no quota"}
+    assert answers[1] == {"id": "b", "error": llm.ERROR_FAILED}, "the AI's own words stay in HA's log"
     assert "secret" not in answers[2]["error"]
     assert "kind" not in answers[2]
     assert answers[3] == {"id": "d", "error": "the AI task took too long", "kind": "timeout"}
@@ -57,6 +57,27 @@ async def test_answer_without_an_entity_to_use_is_unavailable_and_not_run(hass):
     answers = [c.args[0] for c in client.async_llm_result.call_args_list]
     assert [a.get("kind") for a in answers] == ["unavailable", "unavailable"]
     generate.assert_not_called()
+
+
+async def test_answer_runs_only_the_pinned_entity_of_the_agreed_integration(hass):
+    registry = er.async_get(hass)
+    local = registry.async_get_or_create("ai_task", "ollama", "l", suggested_object_id="local")
+    hass.states.async_set(local.entity_id, "unknown", WRITES)
+    client = AsyncMock()
+    generate = AsyncMock(return_value="ran")
+    with patch.object(llm, "_generate", generate):
+        await llm._answer(hass, client, {"id": "ok", "model": local.entity_id, "platform": "ollama", "profile": "u1"})
+        # The same entity id, now another integration's: not run, and not run elsewhere.
+        await llm._answer(hass, client, {"id": "moved", "model": local.entity_id, "platform": "openai_conversation", "profile": "u1"})
+        # A profile's job never runs on "the preferred one".
+        await llm._answer(hass, client, {"id": "unpinned", "model": None, "profile": "u1"})
+        await llm._answer(hass, client, {"id": "gone", "model": "ai_task.cloud", "platform": "openai_conversation", "profile": "u1"})
+    answers = {c.args[0]["id"]: c.args[0] for c in client.async_llm_result.call_args_list}
+    assert answers["ok"] == {"id": "ok", "text": "ran"}
+    assert answers["moved"] == {"id": "moved", "error": llm.ERROR_CHANGED, "kind": "unavailable"}
+    assert answers["unpinned"]["kind"] == "unavailable"
+    assert answers["gone"]["kind"] == "unavailable"
+    assert generate.call_count == 1
 
 
 async def test_preferred_entity_reads_ai_task_preferences(hass):
