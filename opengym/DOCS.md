@@ -163,9 +163,15 @@ Each profile also gets a **Workout in progress** binary sensor. It is on while t
 workout open in openGym, and its `started_at` attribute says when the workout started. It shows
 only that, the same as openGym's own admin list shows: never the routine, the exercise or the
 sets. openGym counts a workout as in progress while the workout screen is open and checking in
-(every 20 seconds); it ends when the workout is finished or closed, or about a minute after the
-app stops checking in. Because Home Assistant asks every minute, the sensor can turn on or off up
-to about a minute late, so it suits lights and music, not split-second timing.
+(every 20 seconds). Home Assistant keeps a request open at the add-on, so the sensor turns on
+within a few seconds of the workout starting. It turns off when openGym considers the workout
+over: within a few seconds when the workout is finished or closed, otherwise when openGym's own
+timeout runs out, about a minute after the app stops checking in (sooner when the page is merely
+hidden). With an older add-on the sensor still works, from the regular once-a-minute update.
+
+The sensor and its `started_at` are visible to anyone who can see entities in Home Assistant, like
+every openGym sensor. In openGym itself, who is training now is shown to admins only: if that
+matters in your household, keep it in mind before putting the sensor on a shared dashboard.
 
 ```yaml
 automation:

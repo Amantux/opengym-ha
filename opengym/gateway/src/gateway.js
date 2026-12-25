@@ -6,6 +6,7 @@
 //   ingress peer        -> session for the HA user, then nginx, with framing allowed for HA
 //   /ha/v1/assistant    -> the add-on's own discovery, from loopback only (§6.2)
 //   /ha/v1/llm/*        -> the integration fetching and answering Coach requests (§6.3)
+//   /ha/v1/training     -> who is training now, as a long poll (§7)
 //   /ha/llm/*           -> openGym's Coach, from loopback with its own key only (§6.3)
 //   any other peer      -> nginx untouched when direct access is on, else 403
 import http from 'node:http';
@@ -20,6 +21,7 @@ import { BadRequest, readJsonBody, sendJson } from './json.js';
 import { NOT_RESPONDING, proxyRequest, withoutHopByHop } from './proxy.js';
 import { buildSummary, createStateReader } from './summary.js';
 import { CALENDAR_UNAVAILABLE, calendarEvents, parseRange } from './calendar.js';
+import { createTrainingWatch } from './training.js';
 import { bearerMatches } from './token.js';
 
 // The Supervisor's ingress proxy. Exactly this address, not the hassio /23: the network's
@@ -70,9 +72,10 @@ export function forwardHeaders(req, peer) {
  * loaded. `libraryName`: upstream coach/core/library.js libraryName (exercise names in the
  * summary's records), or null. `peerOf` is injectable for tests only; production uses the socket.
  */
-export function createGateway({ config, internal, effectiveRoutineId, libraryName = null, gymLib = async () => null, calendarLib = async () => null, assistant = null, llm = null, peerOf = socketPeer, log = console, now = () => Date.now() }) {
+export function createGateway({ config, internal, effectiveRoutineId, libraryName = null, gymLib = async () => null, calendarLib = async () => null, assistant = null, llm = null, training = null, peerOf = socketPeer, log = console, now = () => Date.now() }) {
   const web = new URL(config.webUrl);
   const reader = createStateReader(config.dataDir);
+  const trainingWatch = training || createTrainingWatch({ internal });
 
   // The id in an /ha/v1/profiles/{id}/... path, or null when it does not decode.
   const decodeId = raw => { try { return decodeURIComponent(raw); } catch { return null; } };
@@ -164,6 +167,7 @@ export function createGateway({ config, internal, effectiveRoutineId, libraryNam
         return sendJson(res, 200, await buildSummary(users, { reader, now: now(), envTz: config.envTz, effectiveRoutineId, libraryName }));
       }
       if (pathname === '/ha/v1/calendar' && req.method === 'GET') return await calendarRoute(req, res);
+      if (pathname === '/ha/v1/training' && req.method === 'GET') return await trainingWatch.route(req, res);
       const g = /^\/ha\/v1\/profiles\/([^/]+)\/(gyms|gym)$/.exec(pathname);
       if (g && req.method === (g[2] === 'gym' ? 'POST' : 'GET')) return await gymRoute(req, res, decodeId(g[1]), g[2]);
       const m = /^\/ha\/v1\/profiles\/([^/]+)\/bodyweight$/.exec(pathname);

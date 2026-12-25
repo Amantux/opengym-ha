@@ -32,6 +32,7 @@ PATH_GYM = "/ha/v1/profiles/{profile_id}/gym"
 PATH_LLM_POLL = "/ha/v1/llm/poll"
 PATH_LLM_RESULT = "/ha/v1/llm/result"
 PATH_CALENDAR = "/ha/v1/calendar"
+PATH_TRAINING = "/ha/v1/training"
 
 EVENT_WORKOUT_COMPLETED = "opengym_workout_completed"
 EVENT_PERSONAL_RECORD = "opengym_personal_record"

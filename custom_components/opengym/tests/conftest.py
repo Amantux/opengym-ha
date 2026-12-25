@@ -27,6 +27,10 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 def empty_calendar_by_default(aioclient_mock):
     """Answer GET /ha/v1/calendar with no events when a test registered no mock for it.
 
+    GET /ha/v1/training (the fast path for "Workout in progress") gets a 404
+    the same way, as from an add-on too old to have it: the entry then waits
+    ten minutes and the summary alone drives the sensor.
+
     Every set-up entry's calendar entities fetch their window, which most tests
     (config flow, services, ...) have nothing to say about. A test's own mock
     still wins: this only answers what would otherwise be "No mock registered".
@@ -42,6 +46,8 @@ def empty_calendar_by_default(aioclient_mock):
         try:
             return await original(method, url, **kwargs)
         except AssertionError:
+            if method.lower() == "get" and "/ha/v1/training" in str(url):
+                return AiohttpClientMockResponse(method, url, status=404, json={"error": "not found"})
             if method.lower() != "get" or "/ha/v1/calendar" not in str(url):
                 raise
             return AiohttpClientMockResponse(method, url, json={"events": []})

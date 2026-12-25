@@ -416,6 +416,26 @@ the key at all comes from an older add-on, and those tools then refuse.
   `null` when there is none; `unit` = the profile unit. `[]` when `prs` is missing or malformed.
 - Any field the gateway cannot derive is `null`, never invented.
 
+### `GET /ha/v1/training?since=<cursor>` (`gateway/src/training.js`)
+`200 {"cursor": "<16 hex>", "profiles": {"<id>": {"active": bool, "started_at": ISO|null}}}`:
+the summary's `training` for every enabled profile, and nothing else. A long poll for the
+integration's "Workout in progress", so the sensor does not wait for the next summary.
+- `cursor` = the first 16 hex of SHA-256 over the sorted `[id, active, started_at]` list: derived
+  from the state, nothing stored, so after a gateway restart any old cursor is simply stale.
+- No `since`, or a `since` that is not the current cursor → answered at once.
+- `since` = the current cursor → held until the state of any enabled profile changes (answered
+  with the new state) or 25 s pass (answered with the same cursor). While at least one request
+  is held, one shared timer reads `GET /internal/users` every 2 s; with none held, no timer.
+- At most 4 held at once; a fifth caller is answered at once with the current cursor (the
+  integration then waits 15 s). A caller that disconnects is dropped at once.
+- `/internal/users` unreachable or malformed → `502 {"error": "openGym is not responding"}`,
+  for a new request and for every held one.
+- Integration side (`training.py`): one background task per entry; on each answer only the
+  `training` field of the profiles it names is updated in the coordinator's data (in place,
+  `async_update_listeners`, so the summary's 60 s timer and its success state are untouched), and
+  a summary asked for before that update keeps the newer `training`. 404 (add-on too old) or 401
+  → retry after 10 minutes, summary only; other errors → 15 s. No events are fired from it.
+
 ### `POST /ha/v1/profiles/{id}/bodyweight`
 Request `{"weight": 80.2, "unit": "kg" | "lb", "date": "YYYY-MM-DD"?, "measured_at": ISO?}`
 - `weight` finite, `> 0`, `≤ 700` kg-equivalent; `date` defaults to today in the profile tz.

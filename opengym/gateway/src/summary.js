@@ -151,7 +151,7 @@ function lastWorkout(S, list, libraryName) {
  * in-memory presence: `{startedAt}` or null). Only that and when it started, as upstream's admin
  * view shows by default; never the routine or the progress.
  */
-function trainingOf(user) {
+export function trainingOf(user) {
   const live = isRecord(user.live) ? user.live : null;
   return { active: !!live, started_at: live ? isoTime(finiteTime(live.startedAt)) : null };
 }
