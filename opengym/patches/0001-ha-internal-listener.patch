@@ -1,6 +1,6 @@
 --- a/server.js
 +++ b/server.js
-@@ -3831,11 +3831,125 @@
+@@ -3831,11 +3831,138 @@
  // every other route's body still has to arrive within five minutes (bodyDeadline above).
  server.requestTimeout = 30 * 60000;
  server.headersTimeout = 60000;
@@ -90,6 +90,19 @@
 +      const live = livePresence(u.id);
 +      return { ...internalUser(u), ha: u.ha || null, live: live ? { startedAt: live.startedAt } : null };
 +    }) });
++  },
++  // Which profile a Coach request is for, when the add-on answers the Coach (its contract §6.3).
++  // Upstream's payload names the profile only by its handle, an HMAC of the uid on this instance's
++  // secret (coach/handle.js, the same function the job runner calls), never by the uid. Exactly one
++  // enabled profile with that handle, or 404: nothing is guessed.
++  'POST /internal/coach-profile': async (req, res) => {
++    const body = await readBody(req);
++    const handle = body.handle;
++    if (typeof handle !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(handle)) return json(res, 400, { error: 'invalid handle' });
++    const { handleFor } = await import('./coach/handle.js');
++    const hits = db.users.filter(u => !u.disabled && handleFor(u.id) === handle);
++    if (hits.length !== 1) return json(res, 404, { error: 'unknown profile' });
++    json(res, 200, { uid: hits[0].id });
 +  }
 +};
 +if (HA_SOCKET) {
