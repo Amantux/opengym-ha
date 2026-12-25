@@ -350,19 +350,30 @@ limits, temperature and tools are not passed on.
   `classifyFailure`, `due.js` `FINAL_FAILURES`): `503` (`outage`: passing, an automatic review is
   tried again after 15 minutes, and the adapter asks twice more after 2 s and 5 s) when nothing
   has polled for 60 s, there is no AI Task entity, the integration reports `kind: "unavailable"`,
-  `POST /internal/coach-profile` fails, or no backend is reported for the entity a request would
-  use. When the integration reports `kind: "timeout"` the request is **held** until upstream's
+  `POST /internal/coach-profile` fails, no backend is reported for the entity a request would
+  use, or the profile has no consent (below; refused before any work, so upstream's two quick
+  retries and its 15-minute retry of an automatic review cost three cheap refusals per job, and
+  the review runs once the person agrees). When the integration reports `kind: "timeout"` the request is **held** until upstream's
   own 10-minute job budget ends it (`timeout`: passing, "took too long"); the gateway's own limit
-  is 10.5 minutes, then `503`. `422` (`provider`: final) when the AI task fails otherwise, for no
-  consent (below), an unknown `model` or no messages.
+  is 10.5 minutes, then `503`. `422` (`provider`: final) when the AI task fails otherwise, for an unknown `model` or
+  no messages.
 - **Consent** (`ai-consent.js`): a chat request is handed to Home Assistant only if its
-  `profile` (below) has a current yes for the backend it would go to: the entity `model` names,
-  or Home Assistant's preferred one. A yes is `{consented_at, backend_label, backend_key}` per
-  profile in `<state dir>/ai-consent.json` (0600), `backend_key` being `<entity id>|<platform>`:
-  another entity, or the same id from another integration, asks again. The one request without
-  a profile that goes through is upstream's "Test the Coach" (`jobs.js` `testRun`: exactly one
-  user message, byte-identical to its fixed prompt), which carries nobody's data. Everything else
-  with `profile: null` is refused.
+  `profile` (below) has a yes for the backend it would go to: the entity `model` names, or Home
+  Assistant's preferred one, resolved when the request arrives. The job then names that entity
+  and its `platform` itself (never `null` for "the preferred one"), and the yes is checked again
+  at every hand-out, repair rounds included; a poll that reports another backend, or a
+  withdrawal, drops that profile's queued jobs (an answer already being written is not recalled).
+  `<state dir>/ai-consent.json` (0600) is `{"version": 2, "asked": entity id | null, "profiles":
+  {uid: {"<entity id>|<platform>": {consented_at, backend_label}}}}`: one yes per backend, so a
+  second never removes the first; `asked` is the entity the Coach last named, so the sheet names
+  it after a restart. The first shape (one `{consented_at, backend_label, backend_key}` per
+  profile) is read as one yes. A write that fails keeps the change in memory (a withdrawal
+  refuses at once), answers `500`, and is written again on the next change or poll. The one
+  request without a profile that goes through is upstream's "Test the Coach" (`jobs.js`
+  `testRun`): exactly one user message byte-identical to its fixed prompt, at most one system
+  message byte-identical to `system-prompt.js` `SYSTEM_PROMPT`, nothing else. Everything else with
+  `profile: null` is refused. A line inside any message that starts `===` gets a space in front,
+  so no text can pass as one of the sections; `profile` is read from the original request.
 
 **Home Assistant side** (integration token, any peer):
 - `POST /ha/v1/llm/poll {"entities": [ai_task ids], "backends": [{"entity_id", "platform",
@@ -380,15 +391,24 @@ limits, temperature and tools are not passed on.
   can set it: their text is a JSON string inside that line.
 - `POST /ha/v1/llm/result {"id", "text"} | {"id", "error", "kind"?}` → `200`, or `404` once given
   up. `kind` is `"unavailable"` (no entity to run it on: the request's or the preferred one is not
-  an AI Task entity that writes text) or `"timeout"` (the integration's 570 s limit).
+  an AI Task entity that writes text; a job with `platform` whose entity is gone or now another
+  integration's; a job with a `profile` and no `model`: it runs on exactly that entity or not at
+  all) or `"timeout"` (the integration's 570 s limit). `error` is a fixed sentence per case; the AI
+  integration's own words go to Home Assistant's log only.
+- The request also carries `"platform"` when the gateway pinned it (above).
 
-**Page side** (ingress peer only; `gateway/web/ha-ai-consent.js`): `GET /og-ha/v1/coach-consent`
-→ `{"enabled", "backend": {"key", "label"} | null, "consented", "record": {"consented_at",
-"backend_label"} | null}` for the profile of the Home Assistant user ingress names
+**Page side** (`gateway/web/ha-ai-consent.js`): `GET /og-ha/v1/coach-consent` → `{"enabled",
+"backend": {"key", "label"} | null, "consented", "record": {"consented_at", "backend_label"} |
+null}` for the caller's own profile: from the ingress peer, the Home Assistant user ingress names
 (`X-Remote-User-Id`, through `POST /internal/ha-session`; none → `401`, a disabled profile →
-`403`); a profile id in the request is never read. `POST` the same path, `Content-Type:
-application/json` and `Sec-Fetch-Site` absent or `same-origin` (else `403`): `{"action": "agree",
-"backend_key"}` (`409` when that is no longer the backend) or `{"action": "withdraw"}`. The page
+`403`); from any other peer with direct access on, upstream's `GET /api/me` asked with the
+request's `Cookie` only (as §6.6; none → `401`; direct access off → `403`). A profile id in the
+request is never read. `POST` the same path, `Content-Type: application/json`, `Sec-Fetch-Site`
+absent or `same-origin`, and without it an `Origin`, when sent, of this host (else `403`):
+`{"action": "agree", "backend_key"}` (`409` when that is no longer the backend) or `{"action":
+"withdraw"}` (every yes of the profile); `500` `{"error": "Could not save your answer; try
+again."}` when it could not be written. The add-on log says at start how many profiles have
+agreed, and once an hour per profile id when a request was held back for consent. The page
 script shows the sheet on `#/coach` while `api/config` names provider `compatible` and there is no
 current yes; "Not now" holds it back for the browser session; a "Home Assistant AI" chip on the
 Coach screen opens it again, to withdraw.

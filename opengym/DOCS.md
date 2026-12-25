@@ -471,13 +471,19 @@ Assistant connects.
 - **Where your data goes:** to whichever AI that entity uses; if it is a cloud service, the
   training data goes to that service, at its price. openGym itself does not ask about this path
   (it only sees the add-on, at `127.0.0.1`, and treats that as local), so **the add-on asks
-  instead**: the first time a person opens the Coach from the Home Assistant sidebar, a sheet says
-  what is sent and names the AI Task entity and the integration behind it, with **Agree** and
-  **Not now**. Until that profile agrees, **none of its Coach requests leave openGym** (automatic
-  reviews included); the Coach says it "couldn't run". If Home Assistant switches to another
-  entity or integration, each person is asked again. The **Home Assistant AI** button at the top
-  of the Coach screen opens the sheet again, to see where the data goes or to **Withdraw
-  consent**. Agreeing is only possible from the sidebar, not on openGym's own address.
+  instead**: the first time a person opens the Coach, from the Home Assistant sidebar or (with
+  direct access) on openGym's own address, a sheet says what is sent and names the AI Task entity
+  and the integration behind it, with **Agree** and **Not now**. Until that profile agrees, **none
+  of its Coach requests leave openGym**, automatic reviews included: the Coach says its AI "is
+  having an outage", and a scheduled review is tried again every 15 minutes (refused at once,
+  nothing sent) so it runs soon after the person agrees. **After updating to this version every
+  person has to open the Coach once and agree**; the add-on log says how many have, and names
+  the profile id of a request it held back (at most once an hour per profile). Each request is
+  pinned to the exact entity agreed to: if Home Assistant switches to another entity or
+  integration, nothing runs on it until each person agrees again, and a yes to one entity is kept
+  when someone also agrees to another. The **Home Assistant AI** button at the top of the Coach
+  screen opens the sheet again, to see where the data goes or to **Withdraw consent**, which
+  stops sending at once, including the add-on's own retries of an answer in progress.
   **Test the Coach** needs nobody's agreement: it sends a fixed sentence and no one's data.
 - **Answers are checked by the add-on.** Home Assistant's AI is not told the exact answer format
   the Coach needs, so the add-on checks each answer and, when it is the wrong shape, asks Home
