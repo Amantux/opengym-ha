@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Each profile gets a Home Assistant calendar of its planned sessions (from openGym's own schedule) and finished workouts, so dashboards and assistants can answer "what am I training tomorrow?". See the documentation.
+
 ## 0.5.1
 
 - Maintenance release; no user-visible change.
