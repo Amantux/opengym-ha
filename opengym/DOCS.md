@@ -315,7 +315,9 @@ by assistants:
   Integrations → Calendar feed). Then, as in that feed, the workouts of the last 90 days are timed
   events, "✓ Push A", with the number of sets and the exercises, and a past day you trained shows
   the workout instead of the plan. Turning the feed off, or leaving finished workouts out of it,
-  removes them from Home Assistant too, and a past day shows its plan again.
+  removes them from Home Assistant too (the calendar's state within about a minute), and a past
+  day shows its plan again. Turning them on shows in the calendar view at once and in its state
+  after the next change to that profile, or the next day.
 
 The calendar is on during today's planned session (and while a finished workout's time runs).
 Ask an assistant "what am I training
