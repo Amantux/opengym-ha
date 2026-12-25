@@ -8,11 +8,8 @@
 //   /ha/v1/llm/*        -> the integration fetching and answering Coach requests (§6.3)
 //   /ha/v1/training     -> who is training now, as a long poll (§7)
 //   /ha/llm/*           -> openGym's Coach, from loopback with its own key only (§6.3)
-<<<<<<< HEAD
 //   /ha/coach-memory*   -> the Coach's memory and persona of the caller's own profile (§6.6)
-=======
 //   ingress /og-ha/v1/coach-consent -> the Coach consent sheet, for the ingress user (§6.3)
->>>>>>> fix/coach-ha-path
 //   any other peer      -> nginx untouched when direct access is on, else 403
 import http from 'node:http';
 import { callApi, ApiUnavailable } from './api.js';
