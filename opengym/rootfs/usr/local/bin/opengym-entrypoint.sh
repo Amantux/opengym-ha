@@ -85,6 +85,7 @@ gateway_cmd() {
     UPSTREAM_WEB_URL=http://127.0.0.1:8080 \
     UPSTREAM_API_DIR=/app \
     HA_INTERNAL_SOCKET=/run/opengym/internal.sock \
+    COACH_MEMORY_DIR=/data/coach-memory \
     OPENGYM_HA_VERSION="$OPENGYM_HA_VERSION" \
     OPENGYM_VERSION="$OPENGYM_VERSION" \
     gosu app "$@"
@@ -113,6 +114,7 @@ start_api() {
     INVITE_ONLY="$RESOLVED_INVITE_ONLY" \
     ALLOW_GUEST="$RESOLVED_ALLOW_GUEST" \
     HA_INTERNAL_SOCKET=/run/opengym/internal.sock \
+    HA_COACH_MEMORY_DIR=/data/coach-memory \
     MCP=on \
     NODE_ENV=production \
     "$@" \
@@ -150,13 +152,14 @@ log "add-on ${OPENGYM_HA_VERSION} (openGym ${OPENGYM_VERSION}) starting."
 # non-chownable mount makes the chown a silent no-op and the first write fails hours later,
 # so writability is then verified AS the app user, and boot stops with the path named.
 # ---------------------------------------------------------------------------------------
-if ! mkdir -p /data/opengym /data/gateway; then
-  fail "cannot create /data/opengym and /data/gateway; is /data writable?"
+if ! mkdir -p /data/opengym /data/gateway /data/coach-memory; then
+  fail "cannot create /data/opengym, /data/gateway and /data/coach-memory; is /data writable?"
 fi
 chown -R app:app /data 2>/dev/null || true
-# Only the gateway reads its state dir; the integration token inside is 0600 anyway.
-chmod 0700 /data/gateway 2>/dev/null || true
-for dir in /data/opengym /data/gateway; do
+# Only the gateway reads its state dir; the integration token inside is 0600 anyway. The Coach's
+# memory and persona documents (contract §6.6): the gateway writes them, the api reads them.
+chmod 0700 /data/gateway /data/coach-memory 2>/dev/null || true
+for dir in /data/opengym /data/gateway /data/coach-memory; do
   if ! gosu app test -w "$dir"; then
     echo "openGym: $dir is not writable by the 'app' user (uid 1000)." >&2
     fail "the add-on's data directory must be writable by its app user; refusing to start."

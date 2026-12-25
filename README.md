@@ -105,7 +105,7 @@ Everything inside the app is upstream openGym, so its own documentation applies 
                                                 nginx  127.0.0.1:8080  (upstream's config: SPA + media)
                                                   │  /api/*
                                                   ▼
-                                                openGym api  127.0.0.1:3000  (the pinned upstream release + one patch)
+                                                openGym api  127.0.0.1:3000  (the pinned upstream release + two patches)
                                                   ▲
                          gateway ─────────────────┘  internal unix socket /run/opengym/internal.sock
                                                      (profiles and sessions; nginx has no route to it)
@@ -114,10 +114,12 @@ Everything inside the app is upstream openGym, so its own documentation applies 
 - The **gateway** is the only process reachable from outside the container. It trusts Home
   Assistant's identity headers only from the exact ingress peer, strips them from everyone
   else, and never lets a browser's own session cookie ride along under ingress.
-- The **patch** (`opengym/patches/`) is small and applied at build with no fuzz: it lets the
-  api bind to loopback and adds an internal listener on a unix socket that finds or creates
-  the profile for a Home Assistant user. Sessions, CSRF checks, "sign out everywhere" and
-  disabling a profile all stay upstream's own code.
+- The **patches** (`opengym/patches/`) are small and applied at build, in order, with no fuzz.
+  The first lets the api bind to loopback and adds an internal listener on a unix socket that
+  finds or creates the profile for a Home Assistant user. Sessions, CSRF checks, "sign out
+  everywhere" and disabling a profile all stay upstream's own code. The second hands the
+  Coach a profile's own memory and persona documents, and does nothing unless the add-on
+  sets `HA_COACH_MEMORY_DIR`.
 - `docs/contract.md` is the interface contract between these pieces.
 
 ## Licence notes
@@ -181,7 +183,7 @@ New upstream openGym releases need no one. The *Upstream sync* workflow
 (`.github/workflows/upstream-sync.yml`, `tools/upstream_sync.py`) checks hourly and pushes
 `upstream/opengym-X.Y.Z`: one commit pinning both images by digest, `OPENGYM_VERSION` and a
 changelog line. It then runs CI on that branch, which lands it on `main` and releases it if
-every job passes. If something fails, usually the patch no longer applying, CI opens an issue
+every job passes. If something fails, usually a patch no longer applying, CI opens an issue
 and `main` is untouched. A fix on `main` retries that release at the next hourly run, and the
 issue closes once `main` pins it. GitHub disables a public repository's schedules after 60 days
 with no activity: if that happens, re-enable the workflow under *Actions*. Landing a release
