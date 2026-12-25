@@ -7,7 +7,7 @@
 - New **Workout in progress** binary sensor for each profile, with when the workout started, for automations like gym lights or music. It turns on within a few seconds of a workout starting, and off within seconds when the workout is finished or closed. It shows only that someone is training, never what. See the documentation.
 - New event `opengym_personal_record` when a finished workout sets personal records, with each exercise, weight and reps. The Last workout sensor lists them too. See the documentation.
 - Home Assistant's conversation agents can use new **openGym** tools that act for the person speaking: hear your training summary, log your body weight, and list or switch your gym. They never delete anything and only work where Home Assistant knows who you are (the app or a signed-in browser). See the documentation.
-- A separate **openGym (shared device)** choice is for a voice device nobody is signed in on. It does nothing until you set it up under the openGym integration's **Configure → Shared voice devices**: tie a voice device to one person, choose who may be named on a shared device ("Who is this for?"), and optionally give them a PIN. The documentation explains what each protects against.
+- A separate **openGym (shared device)** choice is for a voice device nobody is signed in on. It does nothing until you set it up under the openGym integration's **Configure → Shared voice devices**: tie a voice device to one person, choose who may be named on a shared device, and optionally give them a PIN. When you say no name, it acts for the one of them who is working out right now (or the only one you chose) and asks "Who is this for?" otherwise; a PIN is still asked for. The documentation explains what each protects against.
 
 ## 0.5.1
 

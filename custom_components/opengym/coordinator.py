@@ -139,7 +139,9 @@ class OpenGymClient:
         url = self._base.with_path(PATH_TRAINING)
         if since:
             url = url.with_query({"since": since})
-        data = await self._request("GET", PATH_TRAINING, timeout=_TRAINING_TIMEOUT, url=url)
+        # Without `since` the gateway answers at once: the ordinary timeout, not the hold's.
+        timeout = _TRAINING_TIMEOUT if since else _TIMEOUT
+        data = await self._request("GET", PATH_TRAINING, timeout=timeout, url=url)
         if not isinstance(data.get("cursor"), str) or not isinstance(data.get("profiles"), dict):
             raise OpenGymConnectionError("openGym sent an unexpected training state")
         return data

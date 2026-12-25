@@ -16,10 +16,14 @@ Two LLM APIs, each a separate choice the owner makes for a conversation agent:
   1. A device the owner tied to one profile (``llm_context.device_id`` in
      ``CONF_SHARED_DEVICES``) acts for that profile only; a spoken name is
      ignored and no PIN is asked.
-  2. Otherwise the tools take a ``profile`` name, matched exactly
+  2. Otherwise the tools take an optional ``profile`` name, matched exactly
      (case-insensitive) and uniquely among the enabled profiles the owner
      allowed (``CONF_SHARED_PROFILES``; none by default, and then every call
-     refuses). Candidate lists name allowed profiles only.
+     refuses). Candidate lists name allowed profiles only. With no name, the
+     context stands in for it: the one allowed profile training right now
+     (asked live from ``GET /ha/v1/training``), else the only allowed profile;
+     anything else refuses with the candidates. Context only replaces the
+     name, never the PIN.
   3. A profile with a PIN (``CONF_SHARED_PINS``) also needs the matching
      ``pin`` on every call, reads included; 5 wrong PINs lock that profile's
      PIN for 10 minutes (in memory, across devices).
@@ -130,6 +134,10 @@ GYM_NOT_SET = (
 )
 NO_SUMMARY = "openGym has no summary for this profile yet; try again in a minute."
 WHO_IS_IT = "Nothing was done: ask who this is for, then call again with exactly one of these names."
+WHO_OF_TRAINING = (
+    "Nothing was done: more than one person is working out right now (listed first under "
+    "`training`). Ask who this is for, then call again with exactly one of the candidates' names."
+)
 _WHERE = (
     "Settings > Devices & services > openGym > Configure > Shared voice devices"
 )
@@ -150,6 +158,23 @@ PIN_LOCKED = (
     "Nothing was done: too many wrong PINs for this person, so openGym does not accept a "
     "PIN for them for the next 10 minutes."
 )
+# How a shared-device call chose its profile, in every result (``resolved_by``).
+BY_DEVICE = "device"
+BY_NAME = "name"
+BY_TRAINING = "training"
+BY_ONLY_ALLOWED = "only_allowed"
+
+
+def _pin_needed_for(name: str, how: str) -> str:
+    """PIN_NEEDED for a profile picked from context, so the model asks the right person."""
+    why = f"{name} is working out right now" if how == BY_TRAINING else f"This is for {name}"
+    return (
+        f"Nothing was done: {why}, and {name}'s openGym needs their PIN. Ask {name} for it, then "
+        "call again with it as `pin`; if this is not for them, ask who it is for. Do not say "
+        "the PIN back."
+    )
+
+
 SYSTEM_USER = (
     "This request came from a Home Assistant service account (for example Home Assistant "
     "Cloud, for Alexa or Google Assistant), not a person, so openGym did nothing. Use a Home "
@@ -168,10 +193,13 @@ SHARED_PROMPT_SIGNED_IN = (
 )
 SHARED_PROMPT = (
     "openGym is this home's workout tracker, used here from a shared device, so you do not "
-    "know who is speaking. Before any openGym tool call, ask \"Who is this for?\" unless the "
-    "person has said their name in this conversation. Never guess a name and never reuse one "
-    "from an earlier, different request. Pass the name as `profile`. When confirming a change, "
-    "say the name back (\"Logged 80.2 kg for Alex\"). If a tool says a PIN is needed, ask the "
+    "know who is speaking. Never guess a name and never reuse one from an earlier, different "
+    "request. If the person did not say who they are, call the tool "
+    "without `profile` first: openGym may know from context (for example the one person who is "
+    "working out right now). If the tool answers that it needs a name, ask \"Who is this for?\" "
+    "and pass the answer as `profile`. Always say back the `profile_name` from the result when "
+    "confirming (\"Logged 80.2 kg for Alex\"), and when `resolved_by` is `training`, say so "
+    "(\"for Alex, who is working out\"). If a tool says a PIN is needed, ask the "
     "person for their openGym PIN and pass it as `pin` on each openGym call for this request. "
     "Never say a PIN back, never write it in a reply, and never reuse it for a later request."
 )
@@ -294,8 +322,10 @@ async def identify(
     spoken: str | None = None,
     pin: str | None = None,
     device_id: str | None = None,
-) -> dict[str, Any]:
-    """The one profile a tool call may act for, or AssistError.
+) -> tuple[dict[str, Any], str | None]:
+    """The one profile a tool call may act for and how it was chosen, or AssistError.
+
+    The second item is None for a signed-in speaker, else one of ``BY_*``.
 
     A user id decides alone, in both APIs. ``device_id``, ``spoken`` (the
     model's ``profile``) and ``pin`` are read only by the shared API and only
@@ -323,13 +353,13 @@ async def identify(
         mine = [p for p in profiles if p.get("ha_user_id") == user_id]
         if len(mine) != 1:
             raise AssistError(NO_PROFILE)
-        return mine[0]
+        return mine[0], None
     if bound is not None:
         # The device decides; a spoken name is never read, so it cannot widen this.
         mine = [p for p in profiles if p.get("id") == bound]
         if len(mine) != 1:
             raise AssistError(BOUND_GONE)
-        return mine[0]
+        return mine[0], BY_DEVICE
     offered = [p for p in profiles if p.get("id") in allowed]
     if not offered:
         raise AssistError(NONE_ALLOWED)
@@ -337,15 +367,59 @@ async def identify(
     # (or confirms) the name of a profile the owner did not allow.
     names = sorted(str(p["name"]) for p in offered if p.get("name"))
     wanted = (spoken or "").strip().casefold()
-    matches = [
-        p for p in offered if wanted and str(p.get("name") or "").strip().casefold() == wanted
-    ]
+    if wanted:
+        # A name said is the person's own answer: it always wins over context.
+        matches = [p for p in offered if str(p.get("name") or "").strip().casefold() == wanted]
+        how = BY_NAME
+    else:
+        matches, how = await _from_context(client, offered)
     if len(matches) != 1:
+        training = sorted(_name(p) for p in matches) if how == BY_TRAINING else []
+        if training:
+            others = [n for n in names if n not in training]
+            raise AssistError(
+                WHO_OF_TRAINING,
+                needs_clarification=True,
+                candidates=training + others,
+                training=training,
+            )
         raise AssistError(WHO_IS_IT, needs_clarification=True, candidates=names)
     profile = matches[0]
     if expected := pins.get(profile["id"]):
-        _check_pin(hass, profile["id"], expected, pin)
-    return profile
+        try:
+            _check_pin(hass, profile["id"], expected, pin)
+        except AssistError as err:
+            if how == BY_NAME or err.data["error"] != PIN_NEEDED:
+                raise
+            # Picked from context: say whose PIN, so the model asks the right person.
+            name = _name(profile)
+            raise AssistError(_pin_needed_for(name, how), profile_name=name) from None
+    return profile, how
+
+
+async def _from_context(
+    client: OpenGymClient, offered: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Who an unnamed shared-device call is for, among ``offered`` (allowed) only.
+
+    The allowed profiles training right now (asked live; the coordinator's
+    copy can be a minute old), if any; else the only allowed one. Failing that
+    lookup, or an add-on too old to have it, counts as nobody training.
+    """
+    try:
+        states = (await client.async_get_training(None))["profiles"]
+    except OpenGymError:
+        states = {}
+    training = [
+        p
+        for p in offered
+        if isinstance(states.get(p.get("id")), dict) and states[p["id"]].get("active") is True
+    ]
+    if training:
+        return training, BY_TRAINING
+    if len(offered) == 1:
+        return offered, BY_ONLY_ALLOWED
+    return [], None
 
 
 # route -> {status: curated message}; any other status is NOT_RESPONDING.
@@ -505,9 +579,12 @@ if SUPPORTED:
             fields = params(schemas)
             if asks_name:
                 fields[
-                    schemas.Required(
+                    schemas.Optional(
                         ATTR_PROFILE,
-                        description="The name of the person this is for, as they told you",
+                        description=(
+                            "The name of the person this is for, as they told you; leave out "
+                            "only if they did not say"
+                        ),
                     )
                 ] = str
                 fields[
@@ -555,7 +632,7 @@ if SUPPORTED:
             except _invalid_types() as err:
                 raise AssistError(BAD_ARGS) from err
             entry, client = _client(hass)
-            profile = await identify(
+            profile, how = await identify(
                 hass,
                 entry,
                 client,
@@ -565,7 +642,8 @@ if SUPPORTED:
                 pin=pin,
                 device_id=device_id,
             )
-            return await self._body(hass, entry, client, profile, args)
+            result = await self._body(hass, entry, client, profile, args)
+            return result if how is None else result | {"resolved_by": how}
 
     class OpenGymAPI(ha_llm.API):
         """The per-person API; ``SHARED`` picks the shared-device rule."""
