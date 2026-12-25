@@ -6,6 +6,13 @@
 // signed-in profile; the gateway works out which one from Home Assistant's sign-in (or, with
 // direct access, openGym's own), never from anything this page sends.
 //
+// Each Coach answer in the chat also gets a "Save to memory" control: it opens a small editor
+// filled with the answer (or the part of it you selected) to cut down to the one fact worth
+// keeping, and appends that as a dated note to Memory (POST ha/coach-memory/memory/append).
+// A Coach answer is upstream's `.chat .msgs > .msg.coach` with a direct `.bub` child (a message
+// of yours is `.msg.user`; the typing dots are `.bub.typing`, an error `.bub.err`, a proposal
+// card has no `.bub`). The first child of `.msgs` is the fixed greeting and is left alone.
+//
 // Everything it looks for is upstream's markup; when it is not there, there is no button, never
 // an error in the app. Labels are English only, like ha-coach.js.
 (function () {
@@ -16,6 +23,8 @@
   var URL_BASE = 'ha/coach-memory'; // relative: under ingress it stays inside the ingress path
   var ICON = '<path d="M6 3h9l3 3v15H6z"/><path d="M9 9h6M9 13h6M9 17h4"/>';
   var NET_ERROR = 'Could not reach openGym. Check your connection, then try again.';
+  var NOTE_LIMIT = 600;
+  var NOTE_ICON = '<path d="M12 5v14M5 12h14"/>';
 
   var CSS = [
     '#og-mem-open{display:flex;align-items:center;justify-content:center;flex:none;width:36px;height:36px;margin-inline-end:8px;padding:0;border:0;border-radius:50%;cursor:pointer;background:var(--surface,#2c2c2e);color:var(--acc-ink,#30d158)}',
@@ -47,6 +56,24 @@
     '#og-mem .og-msg{font-size:var(--fs-footnote,13px)}',
     '#og-mem .og-msg.err{color:var(--red,#ff453a)}',
     '#og-mem .og-msg.ok{color:var(--acc-ink,#30d158)}',
+    '.og-note{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:2px}',
+    '.og-note button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 14px;border:0;border-radius:22px;cursor:pointer;font:inherit;font-size:var(--fs-footnote,13px);font-weight:600}',
+    '.og-note button:focus-visible,.og-note textarea:focus-visible{outline:2px solid var(--label,#fff);outline-offset:2px}',
+    '.og-note button:disabled{opacity:.5;cursor:default}',
+    '.og-note .og-note-btn{background:transparent;color:var(--label-2,#aaa);padding:0 10px}',
+    '.og-note .og-note-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}',
+    '.og-note .og-note-btn.done{color:var(--acc-ink,#30d158)}',
+    '.og-note .og-note-ed{box-sizing:border-box;display:flex;flex-direction:column;gap:8px;width:min(520px,calc(100vw - 48px));max-width:100%;padding:10px;border-radius:14px;background:var(--bg-el,#1c1c1e);color:var(--label,#fff)}',
+    '.og-note .og-note-ed[hidden]{display:none}',
+    '.og-note textarea{box-sizing:border-box;width:100%;min-height:88px;resize:vertical;padding:8px 10px;border:1px solid var(--sep,rgba(255,255,255,.15));border-radius:10px;background:var(--surface,#2c2c2e);color:var(--label,#fff);font:inherit;font-size:16px;line-height:1.4}',
+    '.og-note .og-note-foot{display:flex;align-items:center;gap:8px}',
+    '.og-note .og-note-count{flex:1;font-size:var(--fs-footnote,13px);color:var(--label-2,#aaa);font-variant-numeric:tabular-nums}',
+    '.og-note .og-note-cancel{background:var(--surface,#2c2c2e);color:var(--label,#fff)}',
+    '.og-note .og-note-save{background:var(--acc,#30d158);color:var(--on-acc,#000)}',
+    '.og-note .og-note-open{background:var(--surface,#2c2c2e);color:var(--label,#fff)}',
+    '.og-note .og-note-msg{font-size:var(--fs-footnote,13px);color:var(--label-2,#aaa)}',
+    '.og-note .og-note-msg.err{color:var(--red,#ff453a)}',
+    '.og-note .og-note-msg:empty{display:none}',
   ].join('\n');
 
   var TEXT = {
@@ -96,7 +123,7 @@
     if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
     return fetch(URL_BASE + sub, init).then(function (r) {
       if (r.ok) return r.json();
-      return errorOf(r).then(function (m) { throw new Error(m); });
+      return errorOf(r).then(function (m) { var e = new Error(m); e.status = r.status; throw e; });
     }, function () { throw new Error(NET_ERROR); });
   }
 
@@ -138,8 +165,12 @@
     saving = true;
     say('');
     refresh();
-    request('PUT', '/' + which, { text: text }).then(function (out) {
+    // Memory also says which text it replaces, so a note saved from the chat meanwhile (or on
+    // another device) is refused with 409 instead of being overwritten.
+    var body = which === 'memory' && data.memory_etag ? { text: text, base: data.memory_etag } : { text: text };
+    request('PUT', '/' + which, body).then(function (out) {
       data[which] = typeof out[which] === 'string' ? out[which] : text;
+      if (which === 'memory' && typeof out.memory_etag === 'string') data.memory_etag = out.memory_etag;
       if (tab === which && area.value === text) area.value = data[which];
       draft[which] = data[which];
       say(which === 'soul' ? 'Persona saved.' : 'Memory saved. The Coach reads it with every request.', 'ok');
@@ -262,7 +293,7 @@
     tabs.memory.focus();
     request('GET', '').then(function (d) {
       if (!root) return;
-      data = { memory: String(d.memory || ''), soul: String(d.soul || ''), soul_enabled: d.soul_enabled === true, limits: d.limits || {}, soul_template: String(d.soul_template || '') };
+      data = { memory: String(d.memory || ''), soul: String(d.soul || ''), soul_enabled: d.soul_enabled === true, limits: d.limits || {}, soul_template: String(d.soul_template || ''), memory_etag: typeof d.memory_etag === 'string' ? d.memory_etag : '' };
       draft = { memory: data.memory, soul: data.soul };
       toggle.checked = data.soul_enabled;
       area.value = draft[tab];
@@ -272,6 +303,166 @@
     }, function (e) {
       if (root) say(e.message === NET_ERROR ? NET_ERROR : 'Could not load the Coach memory: ' + e.message, 'err');
     });
+  }
+
+  // After a note was appended: an open sheet shows the new memory, unless its Memory text has
+  // unsaved edits; those are kept, and their Save is then refused (stale base) rather than
+  // overwriting the note.
+  function noteSaved(out) {
+    if (!root || !data || typeof out.memory !== 'string') return;
+    var mine = tab === 'memory' ? area.value : draft.memory;
+    if (mine !== data.memory) return;
+    data.memory = out.memory;
+    data.memory_etag = typeof out.memory_etag === 'string' ? out.memory_etag : '';
+    draft.memory = out.memory;
+    if (tab === 'memory') area.value = out.memory;
+    refresh();
+  }
+
+  function hasClass(e, c) { return !!(e && e.classList && e.classList.contains(c)); }
+
+  function answerText(bub) {
+    var t = typeof bub.innerText === 'string' && bub.innerText ? bub.innerText : bub.textContent || '';
+    return String(t).replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  // The person's selection, when it lies inside this answer.
+  function selectionIn(bub) {
+    try {
+      var sel = window.getSelection && window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return '';
+      if (!bub.contains(sel.anchorNode) || !bub.contains(sel.focusNode)) return '';
+      return String(sel.toString()).trim();
+    } catch (e) { return ''; }
+  }
+
+  function noteControl(bub) {
+    var wrap = el('div', 'og-note');
+    var btn = el('button', 'og-note-btn');
+    btn.type = 'button';
+    btn.setAttribute('aria-expanded', 'false');
+    var label = el('span', null, 'Save to memory');
+    btn.innerHTML = svg(NOTE_ICON);
+    btn.appendChild(label);
+    var ed = el('div', 'og-note-ed');
+    ed.hidden = true;
+    var box = el('textarea');
+    box.setAttribute('aria-label', 'Note to save to Coach memory');
+    box.setAttribute('maxlength', String(NOTE_LIMIT));
+    var foot = el('div', 'og-note-foot');
+    var count = el('span', 'og-note-count');
+    var cancel = el('button', 'og-note-cancel', 'Cancel');
+    cancel.type = 'button';
+    var saveBtn = el('button', 'og-note-save', 'Save');
+    saveBtn.type = 'button';
+    var note = el('div', 'og-note-msg');
+    note.setAttribute('role', 'status');
+    [count, cancel, saveBtn].forEach(function (n) { foot.appendChild(n); });
+    [box, foot, note].forEach(function (n) { ed.appendChild(n); });
+    wrap.appendChild(btn);
+    wrap.appendChild(ed);
+    var busy = false, timer = null;
+
+    function counted() {
+      var n = box.value.length;
+      count.textContent = n.toLocaleString('en') + ' / ' + NOTE_LIMIT + ' characters';
+      saveBtn.disabled = busy || !box.value.trim() || n > NOTE_LIMIT;
+      saveBtn.textContent = busy ? 'Saving\u2026' : 'Save';
+      cancel.disabled = busy;
+      box.disabled = busy;
+    }
+    function tell(text, kind, withOpen) {
+      note.textContent = text || '';
+      note.className = 'og-note-msg' + (kind ? ' ' + kind : '');
+      if (withOpen) {
+        var b = el('button', 'og-note-open', 'Open Coach memory');
+        b.type = 'button';
+        b.addEventListener('click', function () { try { open(); } catch (e) { /* never the app's problem */ } });
+        note.appendChild(document.createTextNode(' '));
+        note.appendChild(b);
+      }
+    }
+    function shut() {
+      ed.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+      tell('');
+    }
+    function flash(text) {
+      label.textContent = text;
+      btn.className = 'og-note-btn done';
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(function () { label.textContent = 'Save to memory'; btn.className = 'og-note-btn'; }, 2500);
+    }
+    // Keep a mouse selection alive through the click (a press on a button would clear it).
+    btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    btn.addEventListener('click', function () {
+      if (!ed.hidden) { shut(); return; }
+      var t = selectionIn(bub) || answerText(bub);
+      box.value = t.length > NOTE_LIMIT ? t.slice(0, NOTE_LIMIT).trim() : t;
+      ed.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      tell(t.length > NOTE_LIMIT ? 'Cut to ' + NOTE_LIMIT + ' characters. Keep the one fact worth remembering.' : '');
+      counted();
+      box.focus();
+    });
+    box.addEventListener('input', function () { tell(''); counted(); });
+    ed.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || busy) return;
+      e.preventDefault();
+      e.stopPropagation();
+      shut();
+      btn.focus();
+    });
+    cancel.addEventListener('click', function () { shut(); btn.focus(); });
+    saveBtn.addEventListener('click', function () {
+      if (busy || saveBtn.disabled) return;
+      busy = true;
+      tell('');
+      counted();
+      request('POST', '/memory/append', { text: box.value }).then(function (out) {
+        shut();
+        flash(out && out.duplicate ? 'Already in memory' : 'Saved to memory');
+        noteSaved(out || {});
+        btn.focus();
+      }, function (e) {
+        if (e.status === 409) tell(e.message, 'err', true);
+        else tell(e.message + ' Your note is still here.', 'err');
+      }).then(function () { busy = false; counted(); });
+    });
+    return wrap;
+  }
+
+  function directBub(m) {
+    for (var i = 0; i < m.children.length; i++) if (hasClass(m.children[i], 'bub')) return m.children[i];
+    return null;
+  }
+
+  // Adds the control to each Coach answer not seen yet. Cheap: one pass over the list's children.
+  function decorate(list) {
+    var kids = list.children;
+    for (var i = 1; i < kids.length; i++) { // 0: the greeting
+      var m = kids[i];
+      if (!hasClass(m, 'msg') || !hasClass(m, 'coach') || m.getAttribute('data-og-mem')) continue;
+      var bub = directBub(m);
+      if (!bub || hasClass(bub, 'typing') || hasClass(bub, 'err') || !answerText(bub)) continue;
+      m.setAttribute('data-og-mem', '1');
+      m.appendChild(noteControl(bub));
+    }
+  }
+
+  var observer = null, observed = null;
+  function watchChat() {
+    var list = route() === '/coach' ? document.querySelector('.chat .msgs') : null;
+    if (list === observed) { if (list && !observer) decorate(list); return; }
+    if (observer) observer.disconnect();
+    observed = list;
+    if (!list) return;
+    if (typeof MutationObserver === 'function') {
+      // childList of the list only: a new message is a new child; our own controls go deeper.
+      observer = observer || new MutationObserver(function () { try { if (observed) decorate(observed); } catch (e) { /* stay as we are */ } });
+      observer.observe(list, { childList: true });
+    }
+    decorate(list);
   }
 
   // The button, in the Coach chat's header before its last button (the ⋯).
@@ -299,7 +490,10 @@
     style.textContent = CSS;
     document.head.appendChild(style);
     // The app has no event for "rendered": look twice a second, like ha-coach.js.
-    setInterval(function () { try { dock(); } catch (e) { /* stay as we are */ } }, 500);
+    setInterval(function () {
+      try { dock(); } catch (e) { /* stay as we are */ }
+      try { watchChat(); } catch (e) { /* stay as we are */ }
+    }, 500);
   }
 
   try {
