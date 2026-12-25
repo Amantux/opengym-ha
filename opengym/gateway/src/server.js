@@ -65,7 +65,7 @@ const assistant = createAssistant({ ...readAssistantOptions(optionsFile), stateD
 const port = env.GATEWAY_PORT ? Number(env.GATEWAY_PORT) : 8099;
 const coachOn = readCoachOption(optionsFile);
 const coach = createCoach({ enabled: coachOn, stateDir, internal, apiUrl, baseUrl: `http://127.0.0.1:${port}${LLM_PATH}` });
-const llm = createLlmBridge({ enabled: coachOn, key: coach.key });
+const llm = createLlmBridge({ enabled: coachOn, key: coach.key, profileFor: handle => internal.coachProfile(handle) });
 // openGym may still be starting, or have no admin profile yet.
 coach.reconcile();
 setInterval(coach.reconcile, 30_000).unref();
