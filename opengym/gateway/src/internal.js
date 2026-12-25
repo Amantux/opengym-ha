@@ -60,7 +60,7 @@ export function createInternalClient({ socketPath, timeoutMs = 10_000 }) {
       return json.token;
     },
 
-    /** GET /internal/users -> [{ id, name, admin, disabled, ha }]. */
+    /** GET /internal/users -> [{ id, name, admin, disabled, ha, live }]. */
     async users() {
       const { status, json } = await call(socketPath, 'GET', '/internal/users', undefined, timeoutMs);
       if (status !== 200 || !json || !Array.isArray(json.users)) throw new InternalUnavailable();

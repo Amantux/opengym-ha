@@ -159,6 +159,27 @@ Each openGym profile becomes a device with these sensors, refreshed every minute
 | Workouts last 7 days | Workouts in the last 7 days. |
 | Today's routine | The routine planned for today, or `Rest day`. |
 
+Each profile also gets a **Workout in progress** binary sensor. It is on while that person has a
+workout open in openGym, and its `started_at` attribute says when the workout started. It shows
+only that, the same as openGym's own admin list shows: never the routine, the exercise or the
+sets. openGym counts a workout as in progress while the workout screen is open and checking in
+(every 20 seconds); it ends when the workout is finished or closed, or about a minute after the
+app stops checking in. Because Home Assistant asks every minute, the sensor can turn on or off up
+to about a minute late, so it suits lights and music, not split-second timing.
+
+```yaml
+automation:
+  - alias: "Gym lights on when a workout starts"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.alex_workout_in_progress
+        to: "on"
+    actions:
+      - action: light.turn_on
+        target:
+          entity_id: light.garage_gym
+```
+
 A new household member's device appears on its own once they have opened openGym.
 
 ### Actions

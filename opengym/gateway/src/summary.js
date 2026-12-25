@@ -146,6 +146,16 @@ function lastWorkout(S, list, libraryName) {
   };
 }
 
+/**
+ * Whether the profile is training now, from the patch's GET /internal/users `live` (upstream's
+ * in-memory presence: `{startedAt}` or null). Only that and when it started, as upstream's admin
+ * view shows by default; never the routine or the progress.
+ */
+function trainingOf(user) {
+  const live = isRecord(user.live) ? user.live : null;
+  return { active: !!live, started_at: live ? isoTime(finiteTime(live.startedAt)) : null };
+}
+
 function safely(fn) {
   try { return fn(); } catch { return null; }
 }
@@ -155,7 +165,7 @@ function safely(fn) {
  * does not parse). `now` is ms since the epoch.
  */
 export function summarizeProfile(user, S, { now, envTz, effectiveRoutineId, libraryName = null }) {
-  const head = { id: user.id, name: typeof user.name === 'string' ? user.name : null, admin: user.admin === true };
+  const head = { id: user.id, name: typeof user.name === 'string' ? user.name : null, admin: user.admin === true, training: trainingOf(user) };
   if (S === UNREADABLE) {
     return { ...head, unit: null, body_weight: null, last_workout: null, workouts_this_week: null, workouts_7d: null, today: null, rev: null };
   }

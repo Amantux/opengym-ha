@@ -41,6 +41,11 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "training": {
+        "name": "Workout in progress"
+      }
+    },
     "sensor": {
       "body_weight": {
         "name": "Body weight"

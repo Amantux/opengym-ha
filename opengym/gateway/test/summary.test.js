@@ -38,7 +38,7 @@ test('summary from fixtures: time zones, week start, today via upstream effectiv
 
   // Alex: reminder zone Pacific/Auckland -> Friday 2026-10-23, Monday-first week.
   assert.deepEqual(a, {
-    id: 'alex', name: 'Alex', admin: true, unit: 'kg',
+    id: 'alex', name: 'Alex', admin: true, training: { active: false, started_at: null }, unit: 'kg',
     body_weight: { value: 80.2, unit: 'kg', date: '2026-10-21', measured_at: '2026-10-20T17:30:00.000Z' },
     last_workout: { id: 'w6', date: '2026-10-21', started_at: '2026-10-21T05:00:00.000Z', ended_at: '2026-10-21T05:52:00.000Z', routine_name: 'Push A', duration_min: 52, records: [] },
     workouts_this_week: 3,   // Mon 19, Wed 21 (x2); Sunday 18 belongs to the week before
@@ -60,7 +60,7 @@ test('summary from fixtures: time zones, week start, today via upstream effectiv
 
   // No state file at all.
   assert.deepEqual(f, {
-    id: 'fresh', name: 'Fresh', admin: false, unit: 'kg', body_weight: null, last_workout: null,
+    id: 'fresh', name: 'Fresh', admin: false, training: { active: false, started_at: null }, unit: 'kg', body_weight: null, last_workout: null,
     workouts_this_week: 0, workouts_7d: 0,
     today: { date: '2026-10-22', routine_id: null, routine_name: null, rest_day: true }, rev: 0,
   });
@@ -116,7 +116,7 @@ test('an unreadable state file: every derived field null, nothing invented', asy
   const dir = dataDirWith({ alex: '{ not json' });
   const out = await buildSummary([users[0]], { reader: createStateReader(dir), now: NOW, envTz: '', effectiveRoutineId });
   assert.deepEqual(out.profiles[0], {
-    id: 'alex', name: 'Alex', admin: true, unit: null, body_weight: null, last_workout: null,
+    id: 'alex', name: 'Alex', admin: true, training: { active: false, started_at: null }, unit: null, body_weight: null, last_workout: null,
     workouts_this_week: null, workouts_7d: null, today: null, rev: null,
   });
 });
@@ -201,4 +201,15 @@ test('last_workout.records: upstream recordsPayload (w.prs, heaviest done workin
     const odd = { ...S, workouts: [...alex.workouts.filter(w => w.id !== 'w6'), { ...withPrs, prs, entries: 'nope' }] };
     assert.deepEqual(summarizeProfile(users[0], odd, { now: NOW, envTz: '', effectiveRoutineId, libraryName }).last_workout.records, []);
   }
+});
+
+test('training: live presence from /internal/users, active and started_at only', () => {
+  const startedAt = Date.parse('2026-10-22T12:00:00Z');
+  const on = summarizeProfile({ ...users[0], live: { startedAt, name: 'leak?' } }, alex, { now: NOW, envTz: '', effectiveRoutineId });
+  assert.deepEqual(on.training, { active: true, started_at: '2026-10-22T12:00:00.000Z' });
+  assert.deepEqual(summarizeProfile({ ...users[0], live: {} }, null, { now: NOW, envTz: '', effectiveRoutineId }).training, { active: true, started_at: null });
+  for (const live of [null, undefined, 'yes', [1], 5]) {
+    assert.deepEqual(summarizeProfile({ ...users[0], live }, alex, { now: NOW, envTz: '', effectiveRoutineId }).training, { active: false, started_at: null });
+  }
+  assert.ok(!JSON.stringify(on).includes('leak?'), 'nothing but the start time is passed on');
 });

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New **Workout in progress** binary sensor for each profile, with when the workout started, for automations like gym lights or music. It shows only that someone is training, never what. See the documentation.
 - New event `opengym_personal_record` when a finished workout sets personal records, with each exercise, weight and reps. The Last workout sensor lists them too. See the documentation.
 
 ## 0.5.1
