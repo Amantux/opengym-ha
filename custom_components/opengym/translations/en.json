@@ -41,6 +41,11 @@
     }
   },
   "entity": {
+    "calendar": {
+      "training": {
+        "name": "Training"
+      }
+    },
     "sensor": {
       "body_weight": {
         "name": "Body weight"
