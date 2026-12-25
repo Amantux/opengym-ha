@@ -89,8 +89,15 @@ async def gym(hass, aioclient_mock):
 
 
 def _profile_calls(aioclient_mock) -> list:
-    """Every call that reads or writes one profile's data (or the summary)."""
-    return [c for c in aioclient_mock.mock_calls if not str(c[1]).endswith("/ha/v1/profiles")]
+    """Every call that reads or writes one profile's data (or the summary).
+
+    Not the identity lookups: the profile list, and who is training right now.
+    """
+    return [
+        c
+        for c in aioclient_mock.mock_calls
+        if not str(c[1]).endswith("/ha/v1/profiles") and "/ha/v1/training" not in str(c[1])
+    ]
 
 
 async def test_registered_with_the_entry_and_dropped_on_unload(hass, gym):
@@ -478,3 +485,137 @@ async def test_shared_system_user_gets_its_own_refusal(hass, gym, aioclient_mock
     err, data = await _call(hass, assist.SHARED_API_ID, cloud.id, "get_training_summary", profile="Sam")
     assert err and data == {"error": assist.SYSTEM_USER}
     assert aioclient_mock.mock_calls == []
+
+
+# --- shared devices: context stands in for a name that was not said ---
+
+TRAINING_URL = f"{BASE}/ha/v1/training"
+
+
+def _training(aioclient_mock, *active: dict, **extra: Any) -> None:
+    """Serve GET /ha/v1/training with `active` profiles training, everyone else not."""
+    profiles = {
+        p["id"]: {"active": p in active, "started_at": "2026-10-22T09:40:00.000Z" if p in active else None}
+        for p in (ALEX, SAM, NOVA)
+    }
+    aioclient_mock.get(TRAINING_URL, json={"cursor": "0123456789abcdef", "profiles": profiles}, **extra)
+
+
+async def test_shared_no_name_acts_for_the_one_allowed_profile_training(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[ALEX["id"], SAM["id"]])
+    _training(aioclient_mock, SAM)
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "log_body_weight", weight=170, unit="lb")
+    assert not err
+    assert data["profile_name"] == "Sam" and data["resolved_by"] == assist.BY_TRAINING
+    [write] = calls(aioclient_mock, "post", "/bodyweight")
+    assert str(write[1]) == bodyweight_url(SAM["id"])
+    # Asked live, without a cursor (answered at once, never the long poll).
+    [asked] = calls(aioclient_mock, "get", "/ha/v1/training")
+    assert "since" not in str(asked[1])
+
+
+async def test_shared_said_name_wins_over_who_is_training(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[ALEX["id"], SAM["id"]])
+    _training(aioclient_mock, SAM)
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, None, "log_body_weight", weight=80, unit="kg", profile="Alex"
+    )
+    assert not err
+    assert data["profile_name"] == "Alex" and data["resolved_by"] == assist.BY_NAME
+    [write] = calls(aioclient_mock, "post", "/bodyweight")
+    assert str(write[1]) == bodyweight_url(ALEX["id"])
+
+
+async def test_shared_two_allowed_training_asks_without_a_write(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[ALEX["id"], SAM["id"], NOVA["id"]])
+    _training(aioclient_mock, SAM, ALEX)
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "log_body_weight", weight=80, unit="kg")
+    assert err
+    assert data == {
+        "error": assist.WHO_OF_TRAINING,
+        "needs_clarification": True,
+        "candidates": ["Alex", "Sam", "Nova"],
+        "training": ["Alex", "Sam"],
+    }
+    assert _profile_calls(aioclient_mock) == []
+
+
+async def test_shared_not_allowed_profile_training_never_chosen_nor_named(hass, gym, aioclient_mock):
+    # Alex trains but is not allowed; Sam and Nova are allowed and not training.
+    _share(hass, gym, allowed=[SAM["id"], NOVA["id"]])
+    _training(aioclient_mock, ALEX)
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "log_body_weight", weight=80, unit="kg")
+    assert err
+    assert data == {
+        "error": assist.WHO_IS_IT,
+        "needs_clarification": True,
+        "candidates": ["Nova", "Sam"],
+    }
+    assert "Alex" not in str(data)
+    assert _profile_calls(aioclient_mock) == []
+
+
+async def test_shared_training_profile_with_pin_still_needs_it(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[ALEX["id"], SAM["id"]], pins={SAM["id"]: "1234"})
+    _training(aioclient_mock, SAM)
+    for tool, extra in (("get_training_summary", {}), ("log_body_weight", {"weight": 1, "unit": "lb"})):
+        err, data = await _call(hass, assist.SHARED_API_ID, None, tool, **extra)
+        assert err and data["profile_name"] == "Sam"
+        assert "Sam is working out" in data["error"] and "PIN" in data["error"]
+        assert "1234" not in str(data)
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "get_training_summary", pin="9999")
+    assert err and data == {"error": assist.WRONG_PIN}
+    assert _profile_calls(aioclient_mock) == []
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "get_training_summary", pin="1234")
+    assert not err and data["profile_name"] == "Sam" and data["resolved_by"] == assist.BY_TRAINING
+
+
+@pytest.mark.parametrize("failure", [{"status": 404}, {"status": 502}, {"exc": TimeoutError()}])
+async def test_shared_training_lookup_failing_counts_as_nobody_training(
+    hass, gym, aioclient_mock, failure
+):
+    aioclient_mock.get(TRAINING_URL, **failure)
+    _share(hass, gym, allowed=[SAM["id"]])
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "get_training_summary")
+    assert not err
+    assert data["profile_name"] == "Sam" and data["resolved_by"] == assist.BY_ONLY_ALLOWED
+
+    _share(hass, gym, allowed=[SAM["id"], ALEX["id"]])
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "get_training_summary")
+    assert err and data == {
+        "error": assist.WHO_IS_IT,
+        "needs_clarification": True,
+        "candidates": ["Alex", "Sam"],
+    }
+
+
+async def test_shared_only_allowed_profile_nobody_training_acts(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[NOVA["id"]])
+    _training(aioclient_mock)
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "get_training_summary")
+    assert not err
+    assert data["profile_name"] == "Nova" and data["resolved_by"] == assist.BY_ONLY_ALLOWED
+
+
+@pytest.mark.parametrize("active", [1, "true", "yes", None])
+async def test_shared_training_counts_only_active_true(hass, gym, aioclient_mock, active):
+    _share(hass, gym, allowed=[ALEX["id"], SAM["id"]])
+    aioclient_mock.get(
+        TRAINING_URL,
+        json={"cursor": "0123456789abcdef", "profiles": {SAM["id"]: {"active": active}}},
+    )
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "get_training_summary")
+    assert err and data["error"] == assist.WHO_IS_IT
+
+
+async def test_shared_bound_device_and_signed_in_user_ignore_training(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[ALEX["id"], SAM["id"]], devices={SATELLITE: NOVA["id"]})
+    _training(aioclient_mock, SAM)
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, None, "get_training_summary", device_id=SATELLITE
+    )
+    assert not err
+    assert data["profile_name"] == "Nova" and data["resolved_by"] == assist.BY_DEVICE
+    err, data = await _call(hass, assist.SHARED_API_ID, HA_ALEX, "get_training_summary")
+    assert not err and data["profile_name"] == "Alex" and "resolved_by" not in data
+    assert not calls(aioclient_mock, "get", "/ha/v1/training")

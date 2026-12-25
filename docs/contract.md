@@ -642,13 +642,20 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
        only, no `profile`/`pin` parameters offered or read, no PIN; bound profile not enabled →
        refuse.
     2. Else `shared_profiles` (`[profile_id]`, default empty) empty → refuse before any request.
-       Every tool requires `profile`, matched case-insensitively and exactly (whitespace
-       trimmed) against the **allowed** enabled profiles' names only; zero or several matches →
-       `{"error", "needs_clarification": true, "candidates": [allowed names]}` and nothing else
-       is called. A name or `pin` that is not a string → refuse.
-    3. `shared_pins` (`{profile_id: "4-8 digits"}`) has the match → `pin` must equal it
-       (`hmac.compare_digest`) on every tool, reads included; missing / wrong → refuse after only
-       the profile lookup. 5 wrong for one profile (any device) → every PIN for it refused for 10
+       `profile` is optional. Given (non-blank): matched case-insensitively and exactly
+       (whitespace trimmed) against the **allowed** enabled profiles' names only. Not given: the
+       allowed profiles with `active` **=== true** in `GET /ha/v1/training` (no `since`, so
+       answered at once; 15 s timeout, not the hold's 40 s; any error or 404 → nobody), else the
+       only allowed profile. Zero or several matches → `{"error", "needs_clarification": true,
+       "candidates": [allowed names]}` (several training → `"training": [their names]` and those
+       first in `candidates`) and nothing else is called. A name or `pin` that is not a string →
+       refuse. Results add `resolved_by`: `device` | `name` | `training` | `only_allowed`
+       (absent for a signed-in user).
+    3. `shared_pins` (`{profile_id: "4-8 digits"}`) has the match (however it was found) →
+       `pin` must equal it (`hmac.compare_digest`) on every tool, reads included; missing /
+       wrong → refuse after only the profile (and training) lookup; missing for a profile found
+       from context → the refusal names it (`profile_name`) so the model asks the right person.
+       5 wrong for one profile (any device) → every PIN for it refused for 10
        min (in memory; a right PIN resets the count). PINs are never logged or returned, and are
        redacted from diagnostics.
 - `opengym.get_gyms` (`SupportsResponse.ONLY`; `profile` optional = all) returns `{"profiles":

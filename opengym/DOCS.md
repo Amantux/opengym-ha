@@ -508,12 +508,11 @@ with a message saying where to set it. There are three settings; use the stronge
   room. It protects against someone *naming* another person; it does not protect against someone
   else walking up to that device, who then acts as its person. Only Home Assistant voice devices
   (assist satellites) can be tied, because only they tell openGym which device is speaking.
-- **Choose who can be named.** On a device that is not tied, the assistant asks "Who is this
-  for?" and acts for the profile with exactly that name (capital letters aside), but only among
-  the profiles picked here. A name that matches none of them, or more than one, changes nothing,
-  and the assistant is only ever told the names that were picked, never anyone else's. **Anyone
-  who can speak to the device can read the summary of, log weigh-ins and switch gyms for, any
-  picked profile by saying its name.** Pick only people who are fine with that, or give them a
+- **Choose who can be named.** On a device that is not tied, the tools act only for the
+  profiles picked here, and the assistant is only ever told the names that were picked, never
+  anyone else's (nor whether anyone else is training). **Anyone who can speak to the device can
+  read the summary of, log weigh-ins and switch gyms for, any picked profile, by saying its name
+  or, as below, without saying it.** Pick only people who are fine with that, or give them a
   PIN.
 - **A PIN (4 to 8 digits) for a picked profile.** The assistant then asks for it, and the tools
   act for that person only with the right PIN, on every request, reads included. After 5 wrong
@@ -524,6 +523,24 @@ with a message saying where to set it. There are three settings; use the stronge
   for conversations; and it is stored in Home Assistant's configuration (openGym leaves it out of
   its diagnostics and never logs it). Tying the
   device to the person, or the per-person **openGym** choice above, is the stronger option.
+
+**How a device that is not tied decides who it is for**, in this order, among the picked
+profiles only:
+
+1. **A name you say** ("log 80 kg for Alex"): the profile with exactly that name (capital letters
+   aside). It always wins over the rest. A name that matches none of the picked profiles, or more
+   than one, changes nothing and the assistant asks again.
+2. **Whoever is working out right now**, if you said no name and exactly one picked person is
+   training at that moment (openGym is asked when you speak, not from the minute-old sensor). If
+   two or more picked people are training, it does not guess: the assistant asks which of them
+   ("Alex or Sam?").
+3. **The only picked person**, if exactly one profile is picked.
+4. Otherwise the assistant asks "Who is this for?".
+
+The assistant says back whom it acted for ("Logged 80.2 kg for Alex, who is working out"). If
+openGym cannot tell who is training (an older add-on, or it does not answer in time), that step
+is skipped; the request is never refused for it. **Context only stands in for the name, never for
+a PIN:** if the person it lands on has a PIN, the assistant asks for that person's PIN first.
 
 Changes apply at once, without restarting anything. Nothing on a shared device can delete
 anything, whatever is set.
