@@ -521,8 +521,12 @@ with a message saying where to set it. There are three settings; use the stronge
   can be overheard by anyone in the room; it passes through whichever AI provider the agent uses
   and the conversation history; Home Assistant writes it to its log if you turn on debug logging
   for conversations; and it is stored in Home Assistant's configuration (openGym leaves it out of
-  its diagnostics and never logs it). Tying the
-  device to the person, or the per-person **openGym** choice above, is the stronger option.
+  its diagnostics and never logs it). **A PIN once said stays in the assistant's conversation for
+  about 5 minutes after the last thing said to that device** (Home Assistant keeps a voice
+  device's conversation until it has been idle for 5 minutes, `CONVERSATION_TIMEOUT` in Home
+  Assistant 2026.10), so the assistant can pass it again for someone who speaks to the same
+  device right after, without them saying it. Where that matters, tie the device to the person,
+  or use the per-person **openGym** choice above: both are the stronger option.
 
 **How a device that is not tied decides who it is for**, in this order, among the picked
 profiles only:
