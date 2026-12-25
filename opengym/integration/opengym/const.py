@@ -33,6 +33,7 @@ PATH_LLM_RESULT = "/ha/v1/llm/result"
 PATH_CALENDAR = "/ha/v1/calendar"
 
 EVENT_WORKOUT_COMPLETED = "opengym_workout_completed"
+EVENT_PERSONAL_RECORD = "opengym_personal_record"
 
 SERVICE_LOG_BODY_WEIGHT = "log_body_weight"
 SERVICE_GET_SUMMARY = "get_summary"

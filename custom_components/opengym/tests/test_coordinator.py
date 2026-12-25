@@ -10,7 +10,11 @@ from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from pytest_homeassistant_custom_component.common import async_capture_events
 
-from custom_components.opengym.const import DOMAIN, EVENT_WORKOUT_COMPLETED
+from custom_components.opengym.const import (
+    DOMAIN,
+    EVENT_PERSONAL_RECORD,
+    EVENT_WORKOUT_COMPLETED,
+)
 from custom_components.opengym.tests.common import (
     ALEX,
     NOVA,
@@ -74,6 +78,35 @@ async def test_event_fires_when_last_workout_changes(hass, aioclient_mock):
     # Once per workout, not once per poll.
     await _refresh(hass, aioclient_mock, entry, json=summary(_with_workout(ALEX, PUSH_B), SAM))
     assert len(events) == 1
+
+
+async def test_personal_record_event_with_the_completed_workout(hass, aioclient_mock):
+    records = [
+        {"exercise_id": "0025", "name": "barbell bench press", "weight": 62.5, "reps": 6, "unit": "kg"}
+    ]
+    completed = async_capture_events(hass, EVENT_WORKOUT_COMPLETED)
+    prs = async_capture_events(hass, EVENT_PERSONAL_RECORD)
+    entry = await setup_entry(hass, aioclient_mock, summary(ALEX, SAM))
+
+    with_records = {**PUSH_B, "records": [*records, "not a record"]}
+    await _refresh(hass, aioclient_mock, entry, json=summary(_with_workout(ALEX, with_records), SAM))
+
+    assert len(completed) == 1
+    assert [e.data for e in prs] == [
+        {
+            "profile_id": ALEX["id"],
+            "profile_name": "Alex",
+            "date": "2026-10-22",
+            "routine_name": "Pull B",
+            "records": records,
+        }
+    ]
+    # Once per workout; and a new workout without records is no record event.
+    await _refresh(hass, aioclient_mock, entry, json=summary(_with_workout(ALEX, with_records), SAM))
+    newer = {**PUSH_B, "id": "w-alex-3", "ended_at": "2026-10-22T18:45:00.000Z", "records": []}
+    await _refresh(hass, aioclient_mock, entry, json=summary(_with_workout(ALEX, newer), SAM))
+    assert len(completed) == 2
+    assert len(prs) == 1
 
 
 async def test_first_ever_workout_of_a_known_profile_fires(hass, aioclient_mock, freezer):

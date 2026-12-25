@@ -13,7 +13,7 @@ from .coordinator import OpenGymClient, OpenGymConfigEntry, OpenGymCoordinator
 from .llm import async_serve_coach
 from .services import async_setup_services
 
-PLATFORMS = [Platform.CALENDAR, Platform.SENSOR]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.CALENDAR, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 

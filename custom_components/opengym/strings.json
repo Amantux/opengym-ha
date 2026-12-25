@@ -78,6 +78,11 @@
       "today_routine": {
         "name": "Today's routine"
       }
+    },
+    "binary_sensor": {
+      "training": {
+        "name": "Workout in progress"
+      }
     }
   },
   "exceptions": {

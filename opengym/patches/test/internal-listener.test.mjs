@@ -336,8 +336,8 @@ test('the first profile on the instance is its admin, the second is not', async 
   assert.equal((await h.asUser('GET', '/api/admin/users', a.body.token)).status, 200);
   assert.equal((await h.asUser('GET', '/api/admin/users', b.body.token)).status, 403);
   assert.deepEqual((await h.internal('GET', '/internal/users')).body.users, [
-    { id: a.body.user.id, name: 'Ana', admin: true, disabled: false, ha: 'first-ha' },
-    { id: b.body.user.id, name: 'Bea', admin: false, disabled: false, ha: 'second-ha' }
+    { id: a.body.user.id, name: 'Ana', admin: true, disabled: false, ha: 'first-ha', live: null },
+    { id: b.body.user.id, name: 'Bea', admin: false, disabled: false, ha: 'second-ha', live: null }
   ]);
 });
 
@@ -346,9 +346,30 @@ test('/internal/users lists every profile from memory, with ha null for one not 
   const ha = await h.haSession('ha-one', 'Hal');
   assert.equal(ha.body.user.admin, false, 'not the first profile on this instance');
   assert.deepEqual((await h.internal('GET', '/internal/users')).body.users, [
-    { id: 'pk-user', name: 'Passkey Pat', admin: true, disabled: false, ha: null },
-    { id: ha.body.user.id, name: 'Hal', admin: false, disabled: false, ha: 'ha-one' }
+    { id: 'pk-user', name: 'Passkey Pat', admin: true, disabled: false, ha: null, live: null },
+    { id: ha.body.user.id, name: 'Hal', admin: false, disabled: false, ha: 'ha-one', live: null }
   ]);
+});
+
+test('/internal/users: live is upstream presence, startedAt only, and ends when the workout does', async t => {
+  const h = await start(t);
+  const a = await h.haSession('live-ha', 'Lia');
+  const b = await h.haSession('idle-ha', 'Ida');
+  const live = async () => Object.fromEntries((await h.internal('GET', '/internal/users')).body.users.map(u => [u.ha, u.live]));
+  assert.deepEqual(await live(), { 'live-ha': null, 'idle-ha': null });
+  const startedAt = Date.now() - 600000;
+  const beat = { active: true, name: 'Secret Push Day', exIdx: 2, exTotal: 5, setsDone: 7, setsTotal: 15, startedAt };
+  assert.equal((await h.asUser('POST', '/api/activity', a.body.token, beat)).status, 200);
+  // What the admin list shows without ADMIN_DATA_VIEW, and nothing more: no routine, no progress.
+  assert.deepEqual(await live(), { 'live-ha': { startedAt }, 'idle-ha': null });
+  const admin = (await h.asUser('GET', '/api/admin/users', a.body.token)).body.users.find(u => u.id === a.body.user.id);
+  assert.deepEqual(admin.live, { startedAt }, 'the same answer as upstream\'s admin view');
+  // The page going to the background keeps the row (upstream's hidden grace); leaving ends it.
+  await h.asUser('POST', '/api/activity', a.body.token, { active: false, reason: 'hidden' });
+  assert.deepEqual((await live())['live-ha'], { startedAt });
+  await h.asUser('POST', '/api/activity', a.body.token, { active: false, reason: 'navigated' });
+  assert.deepEqual(await live(), { 'live-ha': null, 'idle-ha': null });
+  assert.equal(b.status, 200);
 });
 
 test('after sign-out-everywhere the old token is refused and a fresh ha-session token works', async t => {

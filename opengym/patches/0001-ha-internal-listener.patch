@@ -1,6 +1,6 @@
 --- a/server.js
 +++ b/server.js
-@@ -3780,11 +3780,119 @@
+@@ -3831,11 +3831,125 @@
  // every other route's body still has to arrive within five minutes (bodyDeadline above).
  server.requestTimeout = 30 * 60000;
  server.headersTimeout = 60000;
@@ -82,8 +82,14 @@
 +    json(res, 200, { token: haSession(user) });
 +  },
 +  // From memory rather than db.json, so a sign-out, disable or delete counts the moment it happens.
++  // `live` is what the admin dashboard shows by default (no ADMIN_DATA_VIEW): whether the profile
++  // is training right now and since when, through upstream's own livePresence, so its TTL and the
++  // hidden-page grace decide. Never the routine, the exercise or the sets.
 +  'GET /internal/users': async (req, res) => {
-+    json(res, 200, { users: db.users.map(u => ({ ...internalUser(u), ha: u.ha || null })) });
++    json(res, 200, { users: db.users.map(u => {
++      const live = livePresence(u.id);
++      return { ...internalUser(u), ha: u.ha || null, live: live ? { startedAt: live.startedAt } : null };
++    }) });
 +  }
 +};
 +if (HA_SOCKET) {

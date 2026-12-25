@@ -48,6 +48,15 @@ const calendarLib = () => (calendarLibLoad ||= loadCalendarLib(upstreamApiDir).c
   console.error(`openGym gateway: the calendar is unavailable: ${err.message}`);
   return null;
 }));
+// Catalogue exercise names for the summary's personal records, from the same api tree. Optional:
+// a release that moved the file names records by exercise id instead of failing the gateway.
+let libraryName = null;
+try {
+  const lib = await import(pathToFileURL(path.join(upstreamApiDir, 'coach', 'core', 'library.js')).href);
+  if (typeof lib.libraryName === 'function') libraryName = lib.libraryName;
+} catch (err) {
+  console.error(`openGym gateway: exercise names are unavailable: ${err.message}`);
+}
 
 const apiUrl = env.UPSTREAM_API_URL || 'http://127.0.0.1:3000';
 const internal = createInternalClient({ socketPath: env.HA_INTERNAL_SOCKET || '/run/opengym/internal.sock' });
@@ -76,6 +85,7 @@ const handler = createGateway({
   assistant,
   llm,
   effectiveRoutineId,
+  libraryName,
   gymLib,
   calendarLib,
 });
