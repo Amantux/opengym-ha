@@ -25,7 +25,9 @@ Two LLM APIs, each a separate choice the owner makes for a conversation agent:
      context stands in for it: the one allowed profile training right now
      (asked live from ``GET /ha/v1/training``), else the only allowed profile;
      anything else refuses with the candidates. Context only replaces the
-     name, never the PIN.
+     name, never the PIN, and only for reads: a write it would decide
+     (log_body_weight, set_active_gym) returns ``needs_confirmation`` naming
+     the person instead, and writes once the call names them.
   3. A profile with a PIN (``CONF_SHARED_PINS``) also needs the matching
      ``pin`` on every call, reads included; 5 wrong PINs lock that profile's
      PIN for 10 minutes (in memory, across devices).
@@ -177,6 +179,23 @@ def _pin_needed_for(name: str, how: str) -> str:
     )
 
 
+def _confirm_first(name: str, how: str, tool: str, args: dict[str, Any]) -> AssistError:
+    """The refusal for a write whose profile came from context, naming who it would hit."""
+    if tool == "log_body_weight":
+        on = f" on {args['date']}" if "date" in args else ""
+        what = f"log {args['weight']:g} {args['unit']}{on} for {name}"
+    else:
+        what = f"switch {name}'s active gym to {args['gym']}"
+    why = ", who is working out" if how == BY_TRAINING else ""
+    return AssistError(
+        f"Nothing was done yet: this would {what}{why}. Confirm with them, then call again "
+        f"with profile: {name}.",
+        needs_confirmation=True,
+        profile_name=name,
+        resolved_by=how,
+    )
+
+
 SYSTEM_USER = (
     "This request came from a Home Assistant service account (for example Home Assistant "
     "Cloud, for Alexa or Google Assistant), not a person or a voice device, so openGym did "
@@ -199,7 +218,9 @@ SHARED_PROMPT = (
     "request. If the person did not say who they are, call the tool "
     "without `profile` first: openGym may know from context (for example the one person who is "
     "working out right now). If the tool answers that it needs a name, ask \"Who is this for?\" "
-    "and pass the answer as `profile`. Always say back the `profile_name` from the result when "
+    "and pass the answer as `profile`. If a tool answers `needs_confirmation`, ask the person "
+    "whether it is for the one it names, and only if they say yes call it again with that "
+    "`profile`. Always say back the `profile_name` from the result when "
     "confirming (\"Logged 80.2 kg for Alex\"), and when `resolved_by` is `training`, say so "
     "(\"for Alex, who is working out\"). If a tool says a PIN is needed, ask the "
     "person for their openGym PIN and pass it as `pin` on each openGym call for this request. "
@@ -616,6 +637,7 @@ if SUPPORTED:
             self.parameters = schemas.Schema(fields)
             self._body = body
             self._shared = shared
+            self._read_only = read_only
             if annotations := getattr(ha_llm, "ToolAnnotations", None):
                 self.annotations = annotations(
                     read_only=read_only,
@@ -660,6 +682,9 @@ if SUPPORTED:
                 pin=pin,
                 device_id=device_id,
             )
+            if how in (BY_TRAINING, BY_ONLY_ALLOWED) and not self._read_only:
+                # Context guessed who this is for: a write waits until the call names them.
+                raise _confirm_first(_name(profile), how, self.name, args)
             result = await self._body(hass, entry, client, profile, args)
             return result if how is None else result | {"resolved_by": how}
 

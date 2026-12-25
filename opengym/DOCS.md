@@ -541,7 +541,13 @@ profiles only:
 3. **The only picked person**, if exactly one profile is picked.
 4. Otherwise the assistant asks "Who is this for?".
 
-The assistant says back whom it acted for ("Logged 80.2 kg for Alex, who is working out"). If
+**Steps 2 and 3 only answer questions on their own.** A change they would decide (logging a
+weigh-in, switching the gym) is not made on the first try: the assistant is told whom it would
+be for ("This would log 80.2 kg for Alex, who is working out") and asks you to confirm, and it
+is saved once the request names that person. A name you say, a tied device or a signed-in person
+saves at once.
+
+The assistant says back whom it acted for ("Logged 80.2 kg for Alex"). If
 openGym cannot tell who is training (an older add-on, or it does not answer in time), that step
 is skipped; the request is never refused for it. **Context only stands in for the name, never for
 a PIN:** if the person it lands on has a PIN, the assistant asks for that person's PIN first.

@@ -613,17 +613,64 @@ def _training(aioclient_mock, *active: dict, **extra: Any) -> None:
     aioclient_mock.get(TRAINING_URL, json={"cursor": "0123456789abcdef", "profiles": profiles}, **extra)
 
 
-async def test_shared_no_name_acts_for_the_one_allowed_profile_training(hass, gym, aioclient_mock):
+async def test_shared_no_name_reads_for_the_one_allowed_profile_training(hass, gym, aioclient_mock):
     _share(hass, gym, allowed=[ALEX["id"], SAM["id"]])
     _training(aioclient_mock, SAM)
-    err, data = await _call(hass, assist.SHARED_API_ID, None, "log_body_weight", weight=170, unit="lb")
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "get_training_summary")
     assert not err
     assert data["profile_name"] == "Sam" and data["resolved_by"] == assist.BY_TRAINING
-    [write] = calls(aioclient_mock, "post", "/bodyweight")
-    assert str(write[1]) == bodyweight_url(SAM["id"])
     # Asked live, without a cursor (answered at once, never the long poll).
     [asked] = calls(aioclient_mock, "get", "/ha/v1/training")
     assert "since" not in str(asked[1])
+
+
+async def test_shared_weigh_in_for_whoever_is_training_asks_first_then_writes_when_named(
+    hass, gym, aioclient_mock
+):
+    _share(hass, gym, allowed=[ALEX["id"], SAM["id"]])
+    _training(aioclient_mock, SAM)
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "log_body_weight", weight=170, unit="lb")
+    assert err
+    assert data == {
+        "error": "Nothing was done yet: this would log 170 lb for Sam, who is working out. "
+        "Confirm with them, then call again with profile: Sam.",
+        "needs_confirmation": True,
+        "profile_name": "Sam",
+        "resolved_by": assist.BY_TRAINING,
+    }
+    assert not calls(aioclient_mock, "post", "/bodyweight")
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, None, "log_body_weight", weight=170, unit="lb", profile="Sam"
+    )
+    assert not err and data["profile_name"] == "Sam" and data["resolved_by"] == assist.BY_NAME
+    [write] = calls(aioclient_mock, "post", "/bodyweight")
+    assert str(write[1]) == bodyweight_url(SAM["id"])
+
+
+async def test_shared_gym_switch_for_the_only_allowed_profile_asks_first(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[NOVA["id"]])
+    _training(aioclient_mock)
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "set_active_gym", gym="Home")
+    assert err
+    assert data == {
+        "error": "Nothing was done yet: this would switch Nova's active gym to Home. "
+        "Confirm with them, then call again with profile: Nova.",
+        "needs_confirmation": True,
+        "profile_name": "Nova",
+        "resolved_by": assist.BY_ONLY_ALLOWED,
+    }
+    assert _profile_calls(aioclient_mock) == []
+
+
+async def test_shared_weigh_in_for_the_only_allowed_profile_names_the_date(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[SAM["id"]])
+    _training(aioclient_mock)
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, None, "log_body_weight", weight=80.2, unit="kg", date="2026-10-20"
+    )
+    assert err and data["needs_confirmation"] is True
+    assert data["error"].startswith("Nothing was done yet: this would log 80.2 kg on 2026-10-20 for Sam.")
+    assert _profile_calls(aioclient_mock) == []
 
 
 async def test_shared_said_name_wins_over_who_is_training(hass, gym, aioclient_mock):

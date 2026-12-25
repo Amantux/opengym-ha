@@ -8,6 +8,7 @@
 - New event `opengym_personal_record` when a finished workout sets personal records, with each exercise, weight and reps. The Last workout sensor lists them too. See the documentation.
 - Home Assistant's conversation agents can use new **openGym** tools that act for the person speaking: hear your training summary, log your body weight, and list or switch your gym. They never delete anything and only work where Home Assistant knows who you are (the app or a signed-in browser). See the documentation.
 - A separate **openGym (shared device)** choice is for a voice device nobody is signed in on. It does nothing until you set it up under the openGym integration's **Configure → Shared voice devices**: tie a voice device to one person, choose who may be named on a shared device, and optionally give them a PIN. When you say no name, it acts for the one of them who is working out right now (or the only one you chose) and asks "Who is this for?" otherwise; a PIN is still asked for. The documentation explains what each protects against.
+- On a shared voice device, a weigh-in or gym switch for someone openGym picked from context (whoever is working out, or the only person you chose) is no longer saved straight away: the assistant first checks it is for them, and saves once that person is named. Questions are still answered at once.
 - Phones connected through Home Assistant's Voice over IP work with **openGym (shared device)** like any other voice device: tie one to a person, or use the names and PINs you chose. They were refused before.
 
 ## 0.5.1

@@ -652,7 +652,11 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
        "candidates": [allowed names]}` (several training → `"training": [their names]` and those
        first in `candidates`) and nothing else is called. A name or `pin` that is not a string →
        refuse. Results add `resolved_by`: `device` | `name` | `training` | `only_allowed`
-       (absent for a signed-in user).
+       (absent for a signed-in user). A write tool (`log_body_weight`, `set_active_gym`)
+       resolved by `training` or `only_allowed` writes nothing and returns `{"error": "Nothing
+       was done yet: this would <what> for <name>[, who is working out]. Confirm with them, then
+       call again with profile: <name>.", "needs_confirmation": true, "profile_name",
+       "resolved_by"}`; reads answer at once.
     3. `shared_pins` (`{profile_id: "4-8 digits"}`) has the match (however it was found) →
        `pin` must equal it (`hmac.compare_digest`) on every tool, reads included; missing /
        wrong → refuse after only the profile (and training) lookup; missing for a profile found
