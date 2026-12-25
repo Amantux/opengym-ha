@@ -80,7 +80,7 @@ export function createGateway({ config, internal, effectiveRoutineId, libraryNam
   const web = new URL(config.webUrl);
   const reader = createStateReader(config.dataDir);
   const trainingWatch = training || createTrainingWatch({ internal });
-  const coachMemory = createCoachMemory({ dir: config.coachMemoryDir, internal, apiUrl: config.apiUrl, log });
+  const coachMemory = createCoachMemory({ dir: config.coachMemoryDir, internal, apiUrl: config.apiUrl, log, now });
 
   // The id in an /ha/v1/profiles/{id}/... path, or null when it does not decode.
   const decodeId = raw => { try { return decodeURIComponent(raw); } catch { return null; } };

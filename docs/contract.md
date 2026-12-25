@@ -463,8 +463,9 @@ prompt, so neither document can widen what an answer may do.
 
 | route | body | answer |
 |---|---|---|
-| `GET /ha/coach-memory` | | `{memory, soul, soul_enabled, limits: {memory, soul}, soul_template}` |
-| `PUT /ha/coach-memory/memory`, `/soul` | `text/markdown`, or JSON `{"text"}` | `{ok, <which>, length, limit}`; 413 over the limit (the byte cap applies while reading) |
+| `GET /ha/coach-memory` | | `{memory, soul, soul_enabled, memory_etag, limits: {memory, soul}, soul_template}` |
+| `PUT /ha/coach-memory/memory`, `/soul` | `text/markdown`, or JSON `{"text", "base"?}` | `{ok, <which>, length, limit}` (+ `memory_etag` for memory); 413 over the limit (the byte cap applies while reading); 409 when `base` is not the current `memory_etag` |
+| `POST /ha/coach-memory/memory/append` | JSON `{"text"}`, 1 to 600 characters after controls are removed and it is trimmed | `{ok, duplicate, memory, memory_etag, length, limit}`; 409 when the result would pass 8,000 characters (file untouched); 413 over 600 |
 | `PUT /ha/coach-memory/settings` | JSON `{"soul_enabled": bool}` | `{ok, soul_enabled}` |
 
 The profile is never taken from the request. From the ingress peer it is the profile of
@@ -476,9 +477,20 @@ otherwise: neither can be sent cross-site without a CORS preflight, which nothin
 refused 403 when `Sec-Fetch-Site` is present and not `same-origin`. Writes are a temporary file in
 the same directory (`O_EXCL`, 0600, fsync) then `rename`. Errors are curated strings.
 
+An append adds `- YYYY-MM-DD: <note>` (UTC date; later lines indented two spaces, blank lines
+dropped, so it stays one bullet) at the end of the `## Saved from Coach chats` section, which is
+made once at the end of MEMORY.md when missing; the same note already in that section is answered
+`duplicate: true` and not written. `memory_etag` is the first 16 hex digits of the SHA-256 of the
+memory as GET serves it. The gateway is one node process, and the append and a PUT's base check run
+from read to rename without yielding, so two writes for one profile never interleave. A saved note
+reaches the AI provider with later Coach requests like the rest of MEMORY.md.
+
 The page script adds a "Coach memory" button to the Coach chat's header (`.chat .chat-hdr`, before
 its last `.iconbtn`, the ⋯) and opens a sheet with Memory and Persona tabs; it reads upstream
-markup like §6.4, so a moved selector only hides the button. The gateway removes the folder of a profile that no
+markup like §6.4, so a moved selector only hides the button. Each Coach answer
+(`.chat .msgs > .msg.coach` with a direct `.bub`, not `.bub.typing`/`.bub.err`, and not the first
+child, the fixed greeting) gets a "Save to memory" control, found by a MutationObserver on the
+`.msgs` children; the sheet sends its `memory_etag` as `base`. The gateway removes the folder of a profile that no
 longer exists (`sweepDeleted`: a minute after start, then hourly; folders are listed before
 `/internal/users` is asked, and a failed or empty answer removes nothing). The persona sits at the
 end of the system side, so the rules before it still share a prefix cache across jobs, but a

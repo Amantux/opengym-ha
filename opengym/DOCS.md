@@ -426,6 +426,14 @@ In the Coach chat, tap the **Coach memory** button in the header (beside ⋯):
   (SOUL.md)** is on; it is off at first, and turning it off keeps the text. The first time you turn
   it on with nothing written, a short starter persona is filled in to edit before you save.
 
+To keep something the Coach said, tap **Save to memory** under that answer. A small editor opens
+with the answer (or the part of it you selected), at most 600 characters: cut it down to the one
+fact worth keeping, then **Save**. It is added to Memory as a dated line under **Saved from Coach
+chats** (the date is UTC), and the same note is not added twice. When Memory has no room left
+(8,000 characters), nothing is changed: open **Coach memory**, remove what is no longer true, and
+save the note again. Like the rest of Memory, a saved note is sent to the AI provider with later
+Coach requests.
+
 openGym's own rules come first: the persona is followed only where it does not conflict with them,
 and whatever it says, every Coach answer is still checked by openGym before you can apply it (an
 unknown exercise, an impossible plan or a change openGym does not allow is still refused).
