@@ -306,10 +306,16 @@ by assistants:
 - **Planned sessions** are all-day events named after the routine, with its exercises in the
   description. They follow openGym's own schedule, the same rules as its reminders and its
   calendar feed: your weekly plan, days you changed by hand, rest days, and a coach week or
-  rotation's next session. Like openGym's feed, they cover the past week and the next eight
-  weeks; a rotation's floating session shows on today only, since it has no fixed day after that.
-- **Finished workouts** are timed events, "✓ Push A", with the number of sets and the
-  exercises. A past day you trained shows the workout instead of the plan.
+  rotation's next session. They cover the same days as openGym's feed, the past week and the
+  next eight weeks; a rotation's floating session shows on today only, since it has no fixed day
+  after that.
+- **Finished workouts** are private unless you share them. Everyone with a Home Assistant
+  account can see every profile's calendar, so your workouts appear on yours only when you
+  turned on openGym's own calendar feed with finished workouts included (in openGym, Settings →
+  Integrations → Calendar feed). Then, as in that feed, the workouts of the last 90 days are timed
+  events, "✓ Push A", with the number of sets and the exercises, and a past day you trained shows
+  the workout instead of the plan. Turning the feed off, or leaving finished workouts out of it,
+  removes them from Home Assistant too, and a past day shows its plan again.
 
 The calendar is on during today's planned session (and while a finished workout's time runs).
 Ask an assistant "what am I training

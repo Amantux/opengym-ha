@@ -2,7 +2,8 @@
 
 Contract §7, GET /ha/v1/calendar. The days come from the gateway, which applies
 openGym's own schedule rules (the ones behind its ICS calendar feed). Planned
-sessions are all-day events; finished workouts are timed events.
+sessions are all-day events; finished workouts are timed events, and only there
+when the person's own openGym calendar feed includes them (the gateway checks).
 """
 
 from __future__ import annotations
@@ -24,6 +25,13 @@ _LOGGER = logging.getLogger(__name__)
 
 # The gateway answers at most this many days per request (calendar.js MAX_SPAN_DAYS).
 _MAX_SPAN = 120
+# Events exist only around today: planned days from upstream's PAST_DAYS (7)
+# back to AHEAD_DAYS (56) ahead, finished workouts from DONE_DAYS (90) back
+# (api/integrations/calendar.js; the gateway's calendar test asserts these
+# numbers, so an upstream change shows there). A request is cut to that window
+# before it is paged, plus two days for the profile's zone against HA's.
+_EVENTS_BEFORE = timedelta(days=90 + 2)
+_EVENTS_AHEAD = timedelta(days=56 + 2)
 # The window kept for the entity's state (the current or next event): from
 # yesterday, so a workout that ended late last night is still "past", a week on.
 _WINDOW_BEFORE = timedelta(days=1)
@@ -140,9 +148,20 @@ class OpenGymCalendar(OpenGymProfileEntity, CalendarEntity):
         return await self._fetch(start_date, end_date)
 
     async def _fetch(self, start_date: datetime, end_date: datetime) -> list[CalendarEvent]:
-        """Events overlapping [start_date, end_date), asked for in 120-day pieces."""
-        first = dt_util.as_local(start_date).date()
-        last = dt_util.as_local(end_date).date()
+        """Events overlapping [start_date, end_date), asked for in 120-day pieces.
+
+        The range is first cut to the days events can exist on, so any request
+        is at most two gateway calls; nothing exists outside it.
+        """
+        now = dt_util.now()
+        # Compared as aware datetimes before any conversion: year 1 or 9999 in
+        # a local zone would overflow.
+        first_dt = max(start_date, now - _EVENTS_BEFORE)
+        last_dt = min(end_date, now + _EVENTS_AHEAD)
+        if first_dt > last_dt:
+            return []
+        first = dt_util.as_local(first_dt).date()
+        last = dt_util.as_local(last_dt).date()
         events: list[CalendarEvent] = []
         day = first
         while day <= last:

@@ -20,7 +20,7 @@ import { addSessionCookie, ingressMethod, LENGTH_HEADER, METHOD_HEADER, rewriteI
 import { BadRequest, readJsonBody, sendJson } from './json.js';
 import { NOT_RESPONDING, proxyRequest, withoutHopByHop } from './proxy.js';
 import { buildSummary, createStateReader } from './summary.js';
-import { CALENDAR_UNAVAILABLE, calendarEvents, parseRange } from './calendar.js';
+import { CALENDAR_UNAVAILABLE, calendarEvents, feedSharesWorkouts, parseRange } from './calendar.js';
 import { createTrainingWatch } from './training.js';
 import { bearerMatches } from './token.js';
 
@@ -118,7 +118,9 @@ export function createGateway({ config, internal, effectiveRoutineId, libraryNam
     if (!lib) return sendJson(res, 502, CALENDAR_UNAVAILABLE);
     const state = await reader.read(profileId); // null: none yet; a symbol: unreadable
     if (typeof state === 'symbol') return sendJson(res, 502, NOT_RESPONDING);
-    return sendJson(res, 200, { profile_id: profileId, ...calendarEvents(state, { ...range, now: now(), envTz: config.envTz, lib }) });
+    // Finished workouts only when the person's own openGym calendar feed shares them.
+    const done = state ? await feedSharesWorkouts({ internal, apiUrl: config.apiUrl, uid: profileId }) : false;
+    return sendJson(res, 200, { profile_id: profileId, ...calendarEvents(state, { ...range, now: now(), envTz: config.envTz, lib, done }) });
   }
 
   async function health(req, res) {

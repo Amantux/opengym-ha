@@ -42,8 +42,8 @@ when `/proc/self/attr/current` is not `*opengym* (enforce)`.
 | mcp (`node /opt/opengym-mcp/mcp/src/http.js`) | `0.0.0.0:3100` (upstream binds no host; not published, and token-authenticated per request — §6.1) | upstream |
 
 Request path: client → gateway → nginx → api. The gateway talks **directly** to the api
-(`http://127.0.0.1:3000`) only for `/api/health` and `GET/PUT /api/data` on behalf of the
-integration, and to the api's **internal unix socket** (§5) for users and sessions. The MCP
+(`http://127.0.0.1:3000`) only for `/api/health`, `GET/PUT /api/data` and `GET /api/calendar`
+(read-only, §7 calendar) on behalf of the integration, and to the api's **internal unix socket** (§5) for users and sessions. The MCP
 endpoint is the one route the gateway forwards to nginx for a **non-ingress** peer: nginx proxies
 `/mcp` to the loopback mcp server, so `POST /mcp` works on 8099 while direct access stays off
 (§6.1).
@@ -190,7 +190,7 @@ line (one hunk, `--fuzz=0`), so it keeps applying as upstream changes the code a
   sets on a password sign-up, whatever the release.
 
 ### `POST /internal/session` `{"uid": string}`
-For integration writes. `200 {"token": string}` (60 s, minted as above) for an existing, non-disabled user;
+For integration writes, and to read a profile's own calendar-feed switch (§7 calendar). `200 {"token": string}` (60 s, minted as above) for an existing, non-disabled user;
 `404 {"error":"unknown profile"}` otherwise.
 
 ### `GET /internal/users`
@@ -507,11 +507,11 @@ Request `{"gym": "<id, or name in any case>"}`.
   profile; `409` two gyms share the name (`gyms` listed), or the profile kept changing; `502`.
 
 ### `GET /ha/v1/calendar?profile=<id>&start=YYYY-MM-DD&end=YYYY-MM-DD`
-A profile's planned sessions and finished workouts, for the integration's calendar entity. Read
-from disk like the summary (no pull recorded).
+A profile's planned sessions and, only with the person's own opt-in, finished workouts, for the
+integration's calendar entity. Read from disk like the summary (no pull recorded).
 ```json
 {"profile_id": "…", "time_zone": "Europe/Lisbon", "today": "2026-10-22",
- "start": "2026-10-19", "end": "2026-10-26",
+ "start": "2026-10-19", "end": "2026-10-26", "finished_workouts": true,
  "events": [
   {"kind": "done", "id": "…", "date": "2026-10-19", "start": "2026-10-19T17:00:00.000Z",
    "end": "2026-10-19T17:50:00.000Z", "name": "Push", "sets": 14, "exercises": ["Bench press"]},
@@ -522,15 +522,28 @@ from disk like the summary (no pull recorded).
   longer than 120 days is cut to 120 (the answer's `start`/`end` say what was used).
 - What a day holds is upstream's calendar feed rule, `dayRoutines` from
   `${UPSTREAM_API_DIR}/integrations/calendar.js` (with `libraryName` from
-  `coach/core/library.js` for exercise names), imported, not copied. Also the feed's: planned days
-  only from `PAST_DAYS` (7) before today to `AHEAD_DAYS` (56) after it, a day can hold several
-  routines, and a day up to today that has a finished workout shows the workout instead of its
-  plan. "Today" is the profile's zone as in the summary.
+  `coach/core/library.js` for exercise names, and `scopedState` from `tokens.js` cutting the
+  document to what the feed's token may read), imported, not copied. Planned days only from
+  `PAST_DAYS` (7) before today to `AHEAD_DAYS` (56) after it, as the feed; a day can hold several
+  routines. "Today" is the profile's zone as in the summary.
+- **Finished workouts are private by default, as upstream's feed has them.** Every HA user sees
+  every profile's calendar entity, so `done` events are listed only when the profile's **own**
+  openGym calendar feed (Settings → Integrations → Calendar feed) is on with finished workouts
+  included: the gateway asks upstream's `GET /api/calendar` as that profile (a session from
+  `POST /internal/session`, §5) and needs `{"on": true, "done": true}`. Upstream's `calView`
+  applies its own rules there (revoked/renewed address, sign out everywhere). Anything else (off,
+  no session, openGym not answering, another shape) is no finished workouts, and
+  `finished_workouts` says which. Never read from `db.json`.
+- With the opt-in, as the feed: only workouts from `DONE_DAYS` (90) back to a day ahead, and a day
+  up to today that has one of those shows the workout instead of its plan. Without it, a past day
+  keeps its plan.
 - `planned`: an all-day event on `date`. `routine_name` null when the routine has none.
   `done`: a timed event (UTC); without an end, one hour; `date` is the workout's local date (the
   summary's rule); `sets` counts done sets as the feed does. `exercises`: at most 40 names.
-- Sorted by date, planned before done on a day; at most 1000 events. Malformed records are
-  skipped; a missing state file is no events.
+- Sorted by date, planned before done on a day; at most 1000 events. Malformed records (one whose
+  id or name cannot be read as text included) are skipped; a missing state file is no events.
+- The integration asks only for days in which events can exist (92 days back to 58 ahead of
+  today, the windows above plus two days for zones), so any range is at most two requests.
 - `404 {"error":"unknown profile"}` for a missing, disabled or absent `profile`; `502` when the
   state file does not parse or upstream's calendar rules cannot be loaded (logged once; the rest
   of the add-on runs).
