@@ -495,21 +495,51 @@ Everything the tools return is sent to whichever AI provider the agent uses.
 ### Shared voice devices: openGym (shared device)
 
 A second, separate choice, **openGym (shared device)**, is for a voice device nobody is signed in
-on. With it, the assistant asks "Who is this for?" and the tools act for the profile with exactly
-that name (capital letters aside); a name that matches no profile, or more than one, changes
-nothing and the assistant asks again. Someone signed in still only ever reaches their own profile
-through it, whatever name is said.
+on, such as a voice satellite in the kitchen. Someone signed in still only ever reaches their own
+profile through it, whatever name, PIN or device is involved.
 
-**The tradeoff, plainly: a spoken name is not proof of identity.** Anyone who can speak to that
-device can read the summary of, and log weigh-ins and switch gyms for, any enabled profile by
-saying its name. Give it to a conversation agent only if your household is fine with that;
-otherwise use **openGym** above, which never acts on a name.
+**Out of the box it does nothing.** A spoken name is not proof of identity, so the owner decides,
+under **Settings → Devices & services → openGym → Configure → Shared voice devices**, who a shared
+device may act for. Until something is set there, every request from a shared device is refused
+with a message saying where to set it. There are three settings; use the strongest one that fits:
+
+- **Tie a voice device to one person.** That device then always acts for that profile: it does
+  not ask who it is, ignores any name it hears and asks no PIN. Best for a device in someone's own
+  room. It protects against someone *naming* another person; it does not protect against someone
+  else walking up to that device, who then acts as its person. Only Home Assistant voice devices
+  (assist satellites) can be tied, because only they tell openGym which device is speaking.
+- **Choose who can be named.** On a device that is not tied, the assistant asks "Who is this
+  for?" and acts for the profile with exactly that name (capital letters aside), but only among
+  the profiles picked here. A name that matches none of them, or more than one, changes nothing,
+  and the assistant is only ever told the names that were picked, never anyone else's. **Anyone
+  who can speak to the device can read the summary of, log weigh-ins and switch gyms for, any
+  picked profile by saying its name.** Pick only people who are fine with that, or give them a
+  PIN.
+- **A PIN (4 to 8 digits) for a picked profile.** The assistant then asks for it, and the tools
+  act for that person only with the right PIN, on every request, reads included. After 5 wrong
+  PINs for a person (from any device), no PIN is accepted for them for 10 minutes. The assistant
+  is told never to say a PIN back. **A PIN is a convenience, not a strong secret:** said aloud, it
+  can be overheard by anyone in the room; it passes through whichever AI provider the agent uses
+  and the conversation history; Home Assistant writes it to its log if you turn on debug logging
+  for conversations; and it is stored in Home Assistant's configuration (openGym leaves it out of
+  its diagnostics and never logs it). Tying the
+  device to the person, or the per-person **openGym** choice above, is the stronger option.
+
+Changes apply at once, without restarting anything. Nothing on a shared device can delete
+anything, whatever is set.
+
+**Known limit: requests made as a Home Assistant service account.** Home Assistant Cloud (the
+path Alexa and Google Assistant use) acts as its own built-in account, not as a person and not
+from a voice device. A request that reaches the assistant that way counts as signed in, but as
+nobody with an openGym profile, so it is refused and nothing happens: on the shared-device choice
+with "this request came from a Home Assistant service account", on **openGym** with "you have no
+openGym profile".
 
 ### Which one: these tools or Assistant access
 
 | | openGym tools (above) | [Assistant access](#home-assistants-own-assistant) |
 |---|---|---|
-| Acts for | the person speaking (or, on a shared device, the name said) | one fixed profile, whoever speaks |
+| Acts for | the person speaking; on a shared device, the person it is tied to, or a name you allowed (optionally with a PIN) | one fixed profile, whoever speaks |
 | Can do | read the summary, log a weigh-in, list and switch gyms | upstream's fuller set: routines, plans, workouts, body weight, exercises, and **deleting routines** |
 | Deletes anything | no | yes, routines |
 | Needs | the openGym integration only | the add-on option and Home Assistant's Model Context Protocol integration (2026.12+) |

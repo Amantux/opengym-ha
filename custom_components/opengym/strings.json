@@ -45,14 +45,16 @@
       "init": {
         "title": "openGym options",
         "menu_options": {
-          "coach_context": "Home Assistant readings for the AI Coach"
+          "coach_context": "Home Assistant readings for the AI Coach",
+          "shared_devices": "Shared voice devices"
         }
       },
       "coach_context": {
         "title": "Home Assistant readings for the AI Coach",
         "description": "Each openGym profile has its own list of entities. Pick the profile whose list you want to change.",
         "data": {
-          "profile": "Profile"
+          "profile": "Profile",
+          "entities": "Entities"
         }
       },
       "coach_context_entities": {
@@ -61,12 +63,54 @@
         "data": {
           "entities": "Entities"
         }
+      },
+      "shared_devices": {
+        "title": "Shared voice devices",
+        "description": "For conversation agents set to **openGym (shared device)** when nobody is signed in to Home Assistant on the device (a voice satellite). Someone signed in always acts as themselves.\n\nAllowed by name: {allowed}\nTied devices: {bound}\nPIN set for: {pins}",
+        "menu_options": {
+          "shared_profiles": "Choose who can be named on a shared device",
+          "shared_bind": "Tie a voice device to one person",
+          "shared_pin": "Set or clear a PIN"
+        }
+      },
+      "shared_profiles": {
+        "title": "Who can be named on a shared device",
+        "description": "A shared device acts for a profile picked here when the speaker says its name. **Anyone who can talk to the device can say a name**, so pick only people who are fine with that, or give them a PIN. With nobody picked, a shared device that is not tied to someone does nothing. The assistant only ever names the profiles picked here.",
+        "data": {
+          "profiles": "Profiles"
+        }
+      },
+      "shared_bind": {
+        "title": "Tie a voice device to one person",
+        "description": "A tied device always acts for its person: it does not ask who it is, ignores any name it hears and asks no PIN. Use this for a device in someone's own room. That person does not need to be picked under \"who can be named\".",
+        "data": {
+          "device": "Voice device",
+          "profile": "Acts for",
+          "unbind": "Untie these devices"
+        }
+      },
+      "shared_pin": {
+        "title": "PIN for a shared device",
+        "description": "With a PIN, a shared device that is not tied to this person acts for them only after they say their PIN, for reads too. After 5 wrong PINs it accepts none for that person for 10 minutes. A PIN said aloud can be overheard: tying a device to the person, or the per-person openGym API, is stronger.\n\nPIN set for: {pins}",
+        "data": {
+          "profile": "Profile",
+          "pin": "New PIN (4 to 8 digits; leave blank to keep the current one)",
+          "clear_pin": "Remove this profile's PIN"
+        }
       }
     },
     "abort": {
       "coach_not_here": "Only the openGym add-on's entry answers the AI Coach, so there is nothing to set here.",
       "not_loaded": "openGym is not loaded or not answering. Check that the add-on is running, then try again.",
-      "no_profiles": "openGym has no enabled profile yet. Open openGym once, then try again."
+      "no_profiles": "openGym has no enabled profile yet. Open openGym once, then try again.",
+      "several_profiles": "openGym has more than one profile, and a Coach request does not say whose it is, so no Home Assistant readings are added to it. This works only while openGym has exactly one profile.",
+      "no_shared_profiles": "No profile can be named on a shared device yet, so there is nobody to give a PIN. Choose who can be named first."
+    },
+    "error": {
+      "bind_incomplete": "Pick both a voice device and the person it acts for (or neither, to only untie devices).",
+      "pick_profile": "Pick one of the profiles that can be named on a shared device.",
+      "pin_and_clear": "Either enter a new PIN or remove the PIN, not both.",
+      "invalid_pin": "A PIN is 4 to 8 digits (0-9)."
     }
   },
   "entity": {
