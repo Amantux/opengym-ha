@@ -9,7 +9,7 @@
 //   /ha/v1/training     -> who is training now, as a long poll (§7)
 //   /ha/llm/*           -> openGym's Coach, from loopback with its own key only (§6.3)
 //   /ha/coach-memory*   -> the Coach's memory and persona of the caller's own profile (§6.6)
-//   ingress /og-ha/v1/coach-consent -> the Coach consent sheet, for the ingress user (§6.3)
+//   /og-ha/v1/coach-consent -> the Coach consent sheet, for the caller's own profile (§6.3)
 //   any other peer      -> nginx untouched when direct access is on, else 403
 import http from 'node:http';
 import { callApi, ApiUnavailable } from './api.js';
@@ -17,7 +17,7 @@ import { AI_CONSENT_PATH, aiConsentRoute } from './ai-consent.js';
 import { DISCOVERY_UUID } from './assistant.js';
 import { logBodyWeight, UNKNOWN_PROFILE } from './bodyweight.js';
 import { LLM_PATH } from './llm.js';
-import { COACH_MEMORY_PATH, createCoachMemory } from './coach-memory.js';
+import { COACH_MEMORY_PATH, createCoachMemory, sessionProfile } from './coach-memory.js';
 import { describeGyms, GYMS_UNAVAILABLE, setGym } from './gyms.js';
 import { InternalUnavailable } from './internal.js';
 import { addSessionCookie, ingressMethod, LENGTH_HEADER, METHOD_HEADER, rewriteIngressResponse, tunnelledLength, shouldDropOrigin, stripSessionCookies, utf8FromHeader } from './ingress.js';
@@ -193,20 +193,30 @@ export function createGateway({ config, internal, effectiveRoutineId, libraryNam
     }
   }
 
-  async function ingress(req, res, pathname, peer) {
-    // The Coach consent sheet's routes (ai-consent.js): for the profile of the HA user that
-    // ingress names, never one the page names.
-    if (aiConsent && pathname === AI_CONSENT_PATH) {
-      const haUser = req.headers['x-remote-user-id'];
-      if (!haUser) return sendJson(res, 401, UNAUTHORIZED);
-      let session;
-      try { session = await internal.haSession(haUser, utf8FromHeader(req.headers['x-remote-user-display-name'] || req.headers['x-remote-user-name'] || '')); } catch (err) {
-        if (err instanceof InternalUnavailable) return sendJson(res, 502, NOT_RESPONDING);
-        throw err;
+  // The Coach consent sheet's routes (ai-consent.js), for the caller's own profile: the HA user
+  // ingress names, or with direct access the openGym session's own cookie (as coach-memory.js).
+  async function consentRoute(req, res, peer) {
+    let uid;
+    try {
+      if (peer === INGRESS_PEER) {
+        const haUser = req.headers['x-remote-user-id'];
+        if (!haUser) return sendJson(res, 401, UNAUTHORIZED);
+        const session = await internal.haSession(haUser, utf8FromHeader(req.headers['x-remote-user-display-name'] || req.headers['x-remote-user-name'] || ''));
+        if (!session.token || session.user?.disabled === true || typeof session.user?.id !== 'string') return sendJson(res, 403, { error: 'this profile is disabled' });
+        uid = session.user.id;
+      } else {
+        if (!config.directAccess) return sendJson(res, 403, DIRECT_OFF);
+        uid = await sessionProfile(config.apiUrl, req.headers.cookie);
+        if (!uid) return sendJson(res, 401, UNAUTHORIZED);
       }
-      if (!session.token || typeof session.user?.id !== 'string') return sendJson(res, 403, { error: 'this profile is disabled' });
-      return await aiConsentRoute(req, res, session.user.id, aiConsent);
+    } catch (err) {
+      if (err instanceof InternalUnavailable) return sendJson(res, 502, NOT_RESPONDING);
+      throw err;
     }
+    return await aiConsentRoute(req, res, uid, aiConsent);
+  }
+
+  async function ingress(req, res, pathname, peer) {
     const headers = forwardHeaders(req, peer);
     // 1. The minted session must be the only credential: drop the client's own session cookies
     //    (a direct-port sign-in on the same host name rides along, cookies ignore ports) and any
@@ -262,6 +272,7 @@ export function createGateway({ config, internal, effectiveRoutineId, libraryNam
         if (!config.directAccess) return sendJson(res, 403, DIRECT_OFF);
         return await coachMemory(req, res, pathname, 'direct');
       }
+      if (aiConsent && pathname === AI_CONSENT_PATH) return await consentRoute(req, res, peer);
       if (peer === INGRESS_PEER) return await ingress(req, res, pathname, peer);
       // Not ingress. /mcp authenticates each request with its own scoped token, so it is served
       // to any peer; everything else needs direct access turned on.
