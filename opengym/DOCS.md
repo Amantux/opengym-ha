@@ -456,6 +456,51 @@ actions:
       message: Rest's over. Next set!
 ```
 
+## Ask Home Assistant's assistant about your training
+
+The integration gives Home Assistant's conversation agents openGym tools of their own. Nothing to
+turn on in the add-on: in your conversation agent's settings (for example **Settings → Voice
+assistants → your assistant → conversation agent**), under the tools or "control Home
+Assistant" choice, select **openGym**. The tools then act for **the person speaking**:
+
+- get my training summary: today's routine or rest day, the last workout, workouts this week and
+  in the last 7 days, the latest body weight;
+- log my body weight (kg or lb, today or a date you say);
+- list my gyms and switch my active gym.
+
+Nothing else: they cannot delete or change routines, and there is no way to ask them about
+someone else. Home Assistant tells openGym which signed-in user is speaking, and the tools use
+that user's own openGym profile (the one made the first time they opened openGym from the
+sidebar). So they **only work where Home Assistant knows who is speaking**: the Home Assistant app
+or a browser signed in as that person. A shared voice satellite or speaker has nobody signed in,
+and there the tools refuse ("openGym cannot tell who is speaking") and do nothing. A person who
+has never opened openGym, or whose profile is turned off, is told so and nothing happens.
+Everything the tools return is sent to whichever AI provider the agent uses.
+
+### Shared voice devices: openGym (shared device)
+
+A second, separate choice, **openGym (shared device)**, is for a voice device nobody is signed in
+on. With it, the assistant asks "Who is this for?" and the tools act for the profile with exactly
+that name (capital letters aside); a name that matches no profile, or more than one, changes
+nothing and the assistant asks again. Someone signed in still only ever reaches their own profile
+through it, whatever name is said.
+
+**The tradeoff, plainly: a spoken name is not proof of identity.** Anyone who can speak to that
+device can read the summary of, and log weigh-ins and switch gyms for, any enabled profile by
+saying its name. Give it to a conversation agent only if your household is fine with that;
+otherwise use **openGym** above, which never acts on a name.
+
+### Which one: these tools or Assistant access
+
+| | openGym tools (above) | [Assistant access](#home-assistants-own-assistant) |
+|---|---|---|
+| Acts for | the person speaking (or, on a shared device, the name said) | one fixed profile, whoever speaks |
+| Can do | read the summary, log a weigh-in, list and switch gyms | upstream's fuller set: routines, plans, workouts, body weight, exercises, and **deleting routines** |
+| Deletes anything | no | yes, routines |
+| Needs | the openGym integration only | the add-on option and Home Assistant's Model Context Protocol integration (2026.12+) |
+
+Both can be given to the same agent; they are independent.
+
 ## MCP (AI assistants)
 
 openGym can hand its tools to an AI assistant over **MCP**: read your routines, workouts and body

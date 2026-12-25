@@ -25,6 +25,7 @@ ADDON_UNIQUE_ID = "opengym_addon"
 SCAN_INTERVAL = timedelta(seconds=60)
 
 PATH_SUMMARY = "/ha/v1/summary"
+PATH_PROFILES = "/ha/v1/profiles"
 PATH_BODYWEIGHT = "/ha/v1/profiles/{profile_id}/bodyweight"
 PATH_GYMS = "/ha/v1/profiles/{profile_id}/gyms"
 PATH_GYM = "/ha/v1/profiles/{profile_id}/gym"

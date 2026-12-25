@@ -30,6 +30,7 @@ from .const import (
     PATH_GYMS,
     PATH_LLM_POLL,
     PATH_LLM_RESULT,
+    PATH_PROFILES,
     PATH_SUMMARY,
     SCAN_INTERVAL,
 )
@@ -118,6 +119,13 @@ class OpenGymClient:
         if not isinstance(data.get("events"), list):
             raise OpenGymConnectionError("openGym sent an unexpected calendar")
         return data
+
+    async def async_get_profiles(self) -> list[Any]:
+        """The enabled profiles, each with ``ha_user_id`` on a current add-on."""
+        data = await self._request("GET", PATH_PROFILES)
+        if not isinstance(data.get("profiles"), list):
+            raise OpenGymConnectionError("openGym sent an unexpected list of profiles")
+        return data["profiles"]
 
     async def async_llm_poll(self, entities: list[str]) -> dict[str, Any]:
         return await self._request("POST", PATH_LLM_POLL, {"entities": entities}, _POLL_TIMEOUT)

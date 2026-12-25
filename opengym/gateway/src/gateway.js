@@ -157,7 +157,7 @@ export function createGateway({ config, internal, effectiveRoutineId, libraryNam
       if (llm && pathname === '/ha/v1/llm/result' && req.method === 'POST') return await llm.result(req, res);
       if (pathname === '/ha/v1/profiles' && req.method === 'GET') {
         const users = await internal.users();
-        return sendJson(res, 200, { profiles: users.filter(u => !u.disabled).map(u => ({ id: u.id, name: u.name, admin: u.admin === true })) });
+        return sendJson(res, 200, { profiles: users.filter(u => !u.disabled).map(u => ({ id: u.id, name: u.name, admin: u.admin === true, ha_user_id: typeof u.ha === 'string' && u.ha ? u.ha : null })) });
       }
       if (pathname === '/ha/v1/summary' && req.method === 'GET') {
         const users = await internal.users();
