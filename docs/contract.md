@@ -355,8 +355,11 @@ Auth: `Authorization: Bearer <integration token>` compared in constant time; mis
 `200 {"ok": true, "version": "<add-on version>", "opengym_version": "<upstream release>"}`
 
 ### `GET /ha/v1/profiles`
-`200 {"profiles": [{"id": "…", "name": "Alex", "admin": true}]}` — every user in `db.json`
-that is not disabled.
+`200 {"profiles": [{"id": "…", "name": "Alex", "admin": true, "ha_user_id": "…"}]}` — every user
+in `db.json` that is not disabled. `ha_user_id` is the Home Assistant user id the profile was
+created for through ingress (`ha` from `/internal/users`, §5), or `null` for a profile made any
+other way. The integration's Assist tools (§9) map a speaker to a profile by it; an answer without
+the key at all comes from an older add-on, and those tools then refuse.
 
 ### `GET /ha/v1/summary`
 ```json
@@ -516,6 +519,21 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
   `ai_task.async_generate_data` (no `llm_api`, so the model gets no Home Assistant tools), at most
   two at once, and posts the result. It waits 60 s while the option is off, 15 s after an error,
   10 minutes on `404`. `after_dependencies: [ai_task]`; before HA 2025.7 it reports no entity.
+- **Assist tools** (`assist.py`, every entry): two `helpers.llm` APIs, registered when the first
+  entry loads and removed when the last unloads; skipped (one debug line) when the installed
+  HA lacks `llm.API`/`Tool`/`APIInstance`/`async_register_api`. Tools: `get_training_summary`,
+  `log_body_weight` (`weight` > 0, `unit` `kg`|`lb`, optional `date` YYYY-MM-DD, else HA's today),
+  `list_gyms`, `set_active_gym` (`gym` id or name, resolved like `opengym.set_gym`). Every call
+  reads `GET /ha/v1/profiles` fresh; results carry `profile_name`; errors are
+  `{"error": <curated string>}` (`ToolResult(error=True)` where HA has it).
+  - `opengym` ("openGym"): acts only for the profile whose `ha_user_id` ==
+    `llm_context.context.user_id`. No user id → refuse before any request; no such enabled profile
+    (or two), or a profile list without `ha_user_id` (old add-on) → refuse. No `profile` argument;
+    one the model sends anyway is dropped unread.
+  - `opengym_shared` ("openGym (shared device)"): with a user id, exactly the rule above and any
+    `profile` is ignored. Without one, every tool requires `profile`, matched case-insensitively
+    and exactly (whitespace trimmed) against enabled profile names; zero or several matches →
+    `{"error", "needs_clarification": true, "candidates": [names]}` and nothing else is called.
 - `opengym.get_gyms` (`SupportsResponse.ONLY`; `profile` optional = all) returns `{"profiles":
   [{profile_id, profile_name, unit, active_gym_id, equip_filter_on, gyms}]}`, asked live.
   `opengym.set_gym` (`OPTIONAL`; `gym` id or name; `profile` may be omitted when there is exactly

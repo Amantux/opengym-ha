@@ -1,0 +1,244 @@
+"""The conversation-agent tools: who a tool call may act for, in both APIs."""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any
+
+import pytest
+from homeassistant.core import Context
+
+from custom_components.opengym import assist
+from custom_components.opengym.tests.common import (
+    ALEX,
+    BASE,
+    NOVA,
+    SAM,
+    bodyweight_url,
+    calls,
+    setup_entry,
+)
+
+if not assist.SUPPORTED:  # pragma: no cover - depends on the HA under test
+    pytest.skip("this Home Assistant has no LLM API helper", allow_module_level=True)
+
+from homeassistant.helpers import llm as ha_llm  # noqa: E402
+
+PROFILES_URL = f"{BASE}/ha/v1/profiles"
+HA_ALEX = "ha-user-alex"
+HA_SAM = "ha-user-sam"
+HA_NOBODY = "ha-user-without-profile"
+# Nova was created outside ingress: no HA user. Alex is deliberately not first,
+# so "the first profile" is never the right answer by accident.
+PROFILES = {
+    "profiles": [
+        {"id": SAM["id"], "name": "Sam", "admin": False, "ha_user_id": HA_SAM},
+        {"id": NOVA["id"], "name": "Nova", "admin": False, "ha_user_id": None},
+        {"id": ALEX["id"], "name": "Alex", "admin": True, "ha_user_id": HA_ALEX},
+    ]
+}
+
+
+def _context(user_id: str | None) -> Any:
+    """An LLMContext for this HA version (its fields changed over releases)."""
+    values = {
+        "platform": "test",
+        "context": Context(user_id=user_id),
+        "user_prompt": "hi",
+        "language": "en",
+        "assistant": "conversation",
+        "device_id": None,
+    }
+    names = {f.name for f in dataclasses.fields(ha_llm.LLMContext)}
+    return ha_llm.LLMContext(**{k: v for k, v in values.items() if k in names})
+
+
+async def _call(hass, api_id: str, user_id: str | None, tool: str, **args: Any) -> tuple[bool, dict]:
+    """Call one tool as HA would; returns (is_error, data)."""
+    api = next(a for a in ha_llm.async_get_apis(hass) if a.id == api_id)
+    ctx = _context(user_id)
+    instance = await api.async_get_api_instance(ctx)
+    [found] = [t for t in instance.tools if t.name == tool]
+    result = await found.async_call(hass, ha_llm.ToolInput(tool_name=tool, tool_args=args), ctx)
+    if hasattr(result, "data"):
+        return result.error, result.data
+    return "error" in result, result
+
+
+@pytest.fixture
+async def gym(hass, aioclient_mock):
+    aioclient_mock.get(PROFILES_URL, json=PROFILES)
+    aioclient_mock.post(
+        bodyweight_url(ALEX["id"]),
+        json={"entry": {"date": "2026-10-22", "value": 80.2, "unit": "kg"}, "rev": 43},
+    )
+    aioclient_mock.post(
+        bodyweight_url(SAM["id"]),
+        json={"entry": {"date": "2026-10-22", "value": 170, "unit": "lb"}, "rev": 8},
+    )
+    entry = await setup_entry(hass, aioclient_mock)
+    aioclient_mock.mock_calls.clear()
+    return entry
+
+
+def _profile_calls(aioclient_mock) -> list:
+    """Every call that reads or writes one profile's data (or the summary)."""
+    return [c for c in aioclient_mock.mock_calls if not str(c[1]).endswith("/ha/v1/profiles")]
+
+
+async def test_registered_with_the_entry_and_dropped_on_unload(hass, gym):
+    ids = {a.id for a in ha_llm.async_get_apis(hass)}
+    assert {assist.API_ID, assist.SHARED_API_ID} <= ids
+    assert await hass.config_entries.async_unload(gym.entry_id)
+    ids = {a.id for a in ha_llm.async_get_apis(hass)}
+    assert assist.API_ID not in ids and assist.SHARED_API_ID not in ids
+
+
+async def test_per_person_tools_take_no_profile(hass, gym):
+    api = next(a for a in ha_llm.async_get_apis(hass) if a.id == assist.API_ID)
+    for user_id in (HA_ALEX, None):
+        instance = await api.async_get_api_instance(_context(user_id))
+        for tool in instance.tools:
+            assert assist.ATTR_PROFILE not in {str(k) for k in tool.parameters.schema}
+
+
+async def test_a_reaches_only_a(hass, gym, aioclient_mock):
+    err, data = await _call(hass, assist.API_ID, HA_ALEX, "get_training_summary")
+    assert not err and data["profile_name"] == "Alex"
+    assert data["today"] == ALEX["today"]
+    # Even when the model names someone else, Alex's weigh-in goes to Alex.
+    err, data = await _call(
+        hass, assist.API_ID, HA_ALEX, "log_body_weight", weight=80.2, unit="kg", profile="Sam"
+    )
+    assert not err and data["profile_name"] == "Alex"
+    assert calls(aioclient_mock, "post", f"/profiles/{ALEX['id']}/")
+    assert not calls(aioclient_mock, "post", f"/profiles/{SAM['id']}/")
+    assert not calls(aioclient_mock, "get", f"/profiles/{SAM['id']}/")
+
+
+async def test_no_user_id_refuses_without_a_call(hass, gym, aioclient_mock):
+    for tool, args in (
+        ("get_training_summary", {}),
+        ("log_body_weight", {"weight": 80, "unit": "kg"}),
+        ("list_gyms", {}),
+        ("set_active_gym", {"gym": "Home"}),
+    ):
+        err, data = await _call(hass, assist.API_ID, None, tool, **args)
+        assert err and data == {"error": assist.NO_SPEAKER}
+    assert aioclient_mock.mock_calls == []
+
+
+@pytest.mark.parametrize("user_id", [HA_NOBODY])
+async def test_user_without_profile_refuses(hass, gym, aioclient_mock, user_id):
+    err, data = await _call(hass, assist.API_ID, user_id, "log_body_weight", weight=80, unit="kg")
+    assert err and data == {"error": assist.NO_PROFILE}
+    err, data = await _call(hass, assist.API_ID, user_id, "get_training_summary")
+    assert err and data == {"error": assist.NO_PROFILE}
+    # Only the identity lookup; nothing about any profile was read or written.
+    assert _profile_calls(aioclient_mock) == []
+
+
+async def test_old_add_on_without_ha_user_id_refuses(hass, gym, aioclient_mock):
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        PROFILES_URL, json={"profiles": [{"id": ALEX["id"], "name": "Alex", "admin": True}]}
+    )
+    err, data = await _call(hass, assist.API_ID, HA_ALEX, "list_gyms")
+    assert err and data == {"error": assist.OLD_ADDON}
+    assert _profile_calls(aioclient_mock) == []
+
+
+async def test_log_weight_writes_to_the_mapped_profile(hass, gym, aioclient_mock):
+    err, data = await _call(
+        hass, assist.API_ID, HA_SAM, "log_body_weight", weight=170, unit="lb", date="2026-10-20"
+    )
+    assert not err
+    assert data == {
+        "profile_name": "Sam",
+        "logged": {"date": "2026-10-22", "value": 170, "unit": "lb"},
+    }
+    [write] = calls(aioclient_mock, "post", "/bodyweight")
+    assert str(write[1]) == bodyweight_url(SAM["id"])
+    assert write[2] == {"weight": 170.0, "unit": "lb", "date": "2026-10-20"}
+
+
+async def test_bad_arguments_change_nothing(hass, gym, aioclient_mock):
+    err, data = await _call(hass, assist.API_ID, HA_ALEX, "log_body_weight", weight=-1, unit="kg")
+    assert err and data == {"error": assist.BAD_ARGS}
+    err, data = await _call(
+        hass, assist.API_ID, HA_ALEX, "log_body_weight", weight=80, unit="kg", date="soon"
+    )
+    assert err and data == {"error": assist.BAD_DATE}
+    assert not calls(aioclient_mock, "post", "/bodyweight")
+
+
+# --- the shared-device API ---
+
+
+async def test_shared_tools_ask_for_a_name_only_without_a_user(hass, gym):
+    api = next(a for a in ha_llm.async_get_apis(hass) if a.id == assist.SHARED_API_ID)
+    anonymous = await api.async_get_api_instance(_context(None))
+    signed_in = await api.async_get_api_instance(_context(HA_ALEX))
+    for tool in anonymous.tools:
+        assert assist.ATTR_PROFILE in {str(k) for k in tool.parameters.schema}
+    for tool in signed_in.tools:
+        assert assist.ATTR_PROFILE not in {str(k) for k in tool.parameters.schema}
+    assert "Who is this for?" in anonymous.api_prompt
+
+
+async def test_shared_exact_name_acts_for_that_profile(hass, gym, aioclient_mock):
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, None, "log_body_weight", weight=170, unit="lb", profile=" sAm "
+    )
+    assert not err and data["profile_name"] == "Sam"
+    [write] = calls(aioclient_mock, "post", "/bodyweight")
+    assert str(write[1]) == bodyweight_url(SAM["id"])
+
+
+@pytest.mark.parametrize("name", [None, "", "Al", "Alexander", "Nobody", "alex smith"])
+async def test_shared_unknown_or_missing_name_changes_nothing(hass, gym, aioclient_mock, name):
+    args: dict[str, Any] = {"weight": 80, "unit": "kg"}
+    if name is not None:
+        args["profile"] = name
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "log_body_weight", **args)
+    assert err
+    assert data == {
+        "error": assist.WHO_IS_IT,
+        "needs_clarification": True,
+        "candidates": ["Alex", "Nova", "Sam"],
+    }
+    assert _profile_calls(aioclient_mock) == []
+
+
+async def test_shared_ambiguous_name_changes_nothing(hass, gym, aioclient_mock):
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        PROFILES_URL,
+        json={
+            "profiles": [
+                {"id": ALEX["id"], "name": "Alex", "admin": True, "ha_user_id": None},
+                {"id": SAM["id"], "name": "alex", "admin": False, "ha_user_id": None},
+            ]
+        },
+    )
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "get_training_summary", profile="Alex")
+    assert err and data["needs_clarification"] is True
+    assert data["candidates"] == ["Alex", "alex"]
+    assert _profile_calls(aioclient_mock) == []
+
+
+async def test_shared_signed_in_user_ignores_the_spoken_name(hass, gym, aioclient_mock):
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, HA_ALEX, "log_body_weight", weight=80.2, unit="kg", profile="Sam"
+    )
+    assert not err and data["profile_name"] == "Alex"
+    [write] = calls(aioclient_mock, "post", "/bodyweight")
+    assert str(write[1]) == bodyweight_url(ALEX["id"])
+
+
+async def test_shared_signed_in_user_without_profile_refuses(hass, gym, aioclient_mock):
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, HA_NOBODY, "get_training_summary", profile="Alex"
+    )
+    assert err and data == {"error": assist.NO_PROFILE}
+    assert _profile_calls(aioclient_mock) == []

@@ -8,6 +8,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
+from .assist import async_setup_assist
 from .const import CONF_ADDON_SLUG, CONF_HOST, CONF_PORT, CONF_TOKEN, DOMAIN
 from .coordinator import OpenGymClient, OpenGymConfigEntry, OpenGymCoordinator
 from .llm import async_serve_coach
@@ -35,6 +36,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenGymConfigEntry) -> b
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    async_setup_assist(hass, entry)
     # Only for the add-on, which has the option: an openGym added by address is
     # not given Home Assistant's AI.
     if CONF_ADDON_SLUG in entry.data:

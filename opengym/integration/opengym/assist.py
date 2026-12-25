@@ -1,0 +1,441 @@
+"""openGym tools for Home Assistant's conversation agents (``helpers.llm``).
+
+Two LLM APIs, each a separate choice the owner makes for a conversation agent:
+
+- ``opengym`` ("openGym"): acts only for the openGym profile of the Home
+  Assistant user who is speaking (``llm_context.context.user_id`` equals the
+  profile's ``ha_user_id`` from ``GET /ha/v1/profiles``). Fails closed: no user
+  id, no profile, or a disabled one, and every tool refuses before touching any
+  profile. No tool takes a profile.
+- ``opengym_shared`` ("openGym (shared device)"): the same tools for a voice
+  device nobody is signed in on. A signed-in speaker is still mapped exactly as
+  above and any name the model passes is ignored; only without a user id do the
+  tools take a ``profile`` name, matched exactly (case-insensitive) and
+  uniquely among enabled profiles, never guessed.
+
+The tools are thin wrappers over the gateway routes the services use; nothing
+here deletes or edits routines. Every error the model sees is one of the
+curated strings below, never an exception's or the gateway's text.
+
+Version guard: needs ``llm.API``, ``llm.Tool``, ``llm.APIInstance`` and
+``llm.async_register_api``; when any is missing nothing is registered (one
+debug line). Tool parameters use whatever schema library this Home Assistant's
+``llm.Tool`` uses (probatio on current releases, voluptuous before).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.util import dt as dt_util
+
+from .const import DOMAIN, UNIT_KG, UNIT_LB
+from .coordinator import (
+    OpenGymAuthError,
+    OpenGymClient,
+    OpenGymConfigEntry,
+    OpenGymError,
+    OpenGymResponseError,
+)
+from .services import resolve_gym
+
+_LOGGER = logging.getLogger(__name__)
+
+try:
+    from homeassistant.helpers import llm as ha_llm
+except ImportError:  # pragma: no cover - every supported release has the module
+    ha_llm = None  # type: ignore[assignment]
+
+SUPPORTED = ha_llm is not None and all(
+    hasattr(ha_llm, name) for name in ("API", "APIInstance", "Tool", "async_register_api")
+)
+
+API_ID = DOMAIN
+API_NAME = "openGym"
+SHARED_API_ID = f"{DOMAIN}_shared"
+SHARED_API_NAME = "openGym (shared device)"
+ATTR_PROFILE = "profile"
+
+# Curated messages: the only error text a model ever gets from these tools.
+NO_SPEAKER = (
+    "openGym cannot tell who is speaking, so it did nothing. These tools only work where "
+    "Home Assistant knows the person: the Home Assistant app or a browser signed in as them."
+)
+NO_PROFILE = (
+    "You have no openGym profile yet (or it is turned off), so nothing was done: "
+    "open openGym from the Home Assistant sidebar once."
+)
+OLD_ADDON = "The openGym add-on is too old for these tools; update it, then try again."
+NOT_LOADED = "openGym is not set up in Home Assistant right now."
+SEVERAL_ENTRIES = "More than one openGym is set up in Home Assistant; these tools need exactly one."
+NOT_RESPONDING = "openGym is not responding right now; nothing was changed. Try again shortly."
+BAD_TOKEN = "openGym rejected Home Assistant's token; reconfigure the openGym integration."
+BAD_ARGS = "Those arguments were not valid for this tool; nothing was changed."
+BAD_DATE = "The date must be YYYY-MM-DD; nothing was logged."
+BAD_WEIGH_IN = "openGym refused that weigh-in (check the weight, unit and date); nothing was logged."
+BUSY = "openGym was saving another change at the same moment; nothing was changed. Try again."
+NO_SUMMARY = "openGym has no summary for this profile yet; try again in a minute."
+WHO_IS_IT = "Nothing was done: ask who this is for, then call again with exactly one of these names."
+WHICH_GYM = "Nothing was changed: no single gym has that name. Use one of these."
+
+PROMPT = (
+    "openGym is this home's workout tracker. Its tools act only for the person speaking to "
+    "you, as Home Assistant knows them; they cannot read or change anyone else's openGym. "
+    "If a tool says it cannot tell who is speaking, pass that on."
+)
+SHARED_PROMPT_SIGNED_IN = (
+    "openGym is this home's workout tracker. The person speaking is signed in to Home "
+    "Assistant, so its tools act only for their own openGym profile."
+)
+SHARED_PROMPT = (
+    "openGym is this home's workout tracker, used here from a shared device, so you do not "
+    "know who is speaking. Before any openGym tool call, ask \"Who is this for?\" unless the "
+    "person has said their name in this conversation. Never guess a name and never reuse one "
+    "from an earlier, different request. Pass the name as `profile`. When confirming a change, "
+    "say the name back (\"Logged 80.2 kg for Alex\")."
+)
+
+
+class AssistError(Exception):
+    """A curated refusal; ``data`` is the whole tool result."""
+
+    def __init__(self, message: str, **extra: Any) -> None:
+        super().__init__(message)
+        self.data: dict[str, Any] = {"error": message, **extra}
+
+
+def _schemas() -> Any:
+    """The schema module ``llm.Tool`` expects its ``parameters`` from."""
+    module = type(getattr(ha_llm.Tool, "parameters", None)).__module__.partition(".")[0]
+    if module == "probatio":
+        import probatio  # noqa: PLC0415
+
+        return probatio
+    return vol
+
+
+def _invalid_types() -> tuple[type[Exception], ...]:
+    lib = _schemas()
+    return (vol.Invalid,) if lib is vol else (vol.Invalid, lib.Invalid)
+
+
+def _result(data: dict[str, Any], error: bool = False) -> Any:
+    tool_result = getattr(ha_llm, "ToolResult", None)
+    if tool_result is None:  # older releases take the JSON object itself
+        return data
+    return tool_result(data=data, error=error)
+
+
+def _client(hass: HomeAssistant) -> tuple[OpenGymConfigEntry, OpenGymClient]:
+    loaded = [
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.state is ConfigEntryState.LOADED
+    ]
+    if not loaded:
+        raise AssistError(NOT_LOADED)
+    if len(loaded) > 1:
+        raise AssistError(SEVERAL_ENTRIES)
+    return loaded[0], loaded[0].runtime_data.client
+
+
+def speaker_user_id(llm_context: Any) -> str | None:
+    """The Home Assistant user behind the request, or None (never a guess)."""
+    context = getattr(llm_context, "context", None)
+    user_id = getattr(context, "user_id", None) if context is not None else None
+    return user_id if isinstance(user_id, str) and user_id else None
+
+
+async def identify(
+    client: OpenGymClient, user_id: str | None, spoken: str | None, *, shared: bool
+) -> dict[str, Any]:
+    """The one profile a tool call may act for, or AssistError.
+
+    A user id decides alone, in both APIs. ``spoken`` (the model's ``profile``)
+    is read only by the shared API and only when there is no user id.
+    """
+    if user_id is None and not shared:
+        raise AssistError(NO_SPEAKER)
+    try:
+        profiles = [p for p in await client.async_get_profiles() if isinstance(p, dict)]
+    except OpenGymAuthError as err:
+        raise AssistError(BAD_TOKEN) from err
+    except OpenGymError as err:
+        raise AssistError(NOT_RESPONDING) from err
+    if user_id is not None:
+        if any("ha_user_id" not in p for p in profiles):
+            raise AssistError(OLD_ADDON)
+        mine = [p for p in profiles if p.get("ha_user_id") == user_id]
+        if len(mine) != 1:
+            raise AssistError(NO_PROFILE)
+        return mine[0]
+    names = sorted(str(p["name"]) for p in profiles if p.get("name"))
+    wanted = (spoken or "").strip().casefold()
+    matches = [
+        p for p in profiles if wanted and str(p.get("name") or "").strip().casefold() == wanted
+    ]
+    if len(matches) != 1:
+        raise AssistError(WHO_IS_IT, needs_clarification=True, candidates=names)
+    return matches[0]
+
+
+def _write_error(err: OpenGymError) -> AssistError:
+    if isinstance(err, OpenGymAuthError):
+        return AssistError(BAD_TOKEN)
+    if isinstance(err, OpenGymResponseError):
+        if err.status == 400:
+            return AssistError(BAD_WEIGH_IN)
+        if err.status == 404:
+            return AssistError(NO_PROFILE)
+        if err.status == 409:
+            return AssistError(BUSY)
+    return AssistError(NOT_RESPONDING)
+
+
+def _name(profile: dict[str, Any]) -> str:
+    return str(profile.get("name") or profile["id"])
+
+
+# --- the tool bodies: (hass, entry, client, profile, args) -> result data ---
+
+
+async def _summary(hass, entry, client, profile, args) -> dict[str, Any]:
+    try:
+        data = await client.async_get_summary()
+    except OpenGymError as err:
+        raise _write_error(err) from err
+    mine = next(
+        (p for p in data["profiles"] if isinstance(p, dict) and p.get("id") == profile["id"]),
+        None,
+    )
+    if mine is None:
+        raise AssistError(NO_SUMMARY)
+    keys = ("unit", "today", "last_workout", "workouts_this_week", "workouts_7d", "body_weight")
+    return {"profile_name": _name(profile)} | {key: mine.get(key) for key in keys}
+
+
+async def _log_weight(hass, entry, client, profile, args) -> dict[str, Any]:
+    if "date" in args:
+        day = dt_util.parse_date(str(args["date"]))
+        if day is None:
+            raise AssistError(BAD_DATE)
+    else:
+        # Home Assistant's today, as opengym.log_body_weight sends it.
+        day = dt_util.now().date()
+    payload = {"weight": args["weight"], "unit": args["unit"], "date": day.isoformat()}
+    try:
+        result = await client.async_log_body_weight(profile["id"], payload)
+    except OpenGymError as err:
+        raise _write_error(err) from err
+    await entry.runtime_data.async_request_refresh()
+    logged = result.get("entry") if isinstance(result.get("entry"), dict) else {}
+    return {
+        "profile_name": _name(profile),
+        "logged": {key: logged.get(key) for key in ("date", "value", "unit")},
+    }
+
+
+async def _gyms_of(client, profile) -> dict[str, Any]:
+    try:
+        return await client.async_get_gyms(profile["id"])
+    except OpenGymError as err:
+        raise _write_error(err) from err
+
+
+async def _list_gyms(hass, entry, client, profile, args) -> dict[str, Any]:
+    data = await _gyms_of(client, profile)
+    keys = ("unit", "active_gym_id", "equip_filter_on", "gyms")
+    return {"profile_name": _name(profile)} | {key: data.get(key) for key in keys}
+
+
+async def _set_gym(hass, entry, client, profile, args) -> dict[str, Any]:
+    gyms = (await _gyms_of(client, profile))["gyms"]
+    try:
+        gym = resolve_gym(gyms, str(args["gym"]))
+    except ServiceValidationError as err:
+        names = [str(g.get("name")) for g in gyms if isinstance(g, dict)]
+        raise AssistError(WHICH_GYM, candidates=names) from err
+    try:
+        result = await client.async_set_gym(profile["id"], gym["id"])
+    except OpenGymError as err:
+        raise _write_error(err) from err
+    return {"profile_name": _name(profile)} | {
+        key: result.get(key) for key in ("changed", "active_gym", "equip_filter_on")
+    }
+
+
+# name, description, parameter builder (schema module -> dict), body, read-only
+_TOOLS: list[tuple[str, str, Callable[[Any], dict], Callable, bool]] = [
+    (
+        "get_training_summary",
+        "Get this person's openGym summary: today's routine or rest day, the last workout, "
+        "workouts this week and in the last 7 days, and the latest body weight.",
+        lambda s: {},
+        _summary,
+        True,
+    ),
+    (
+        "log_body_weight",
+        "Log a body-weight weigh-in to this person's openGym.",
+        lambda s: {
+            s.Required("weight", description="The weight, a positive number"): s.All(
+                s.Coerce(float), s.Range(min=0, min_included=False)
+            ),
+            s.Required("unit", description="kg or lb, as the person said it"): s.In(
+                [UNIT_KG, UNIT_LB]
+            ),
+            s.Optional("date", description="YYYY-MM-DD; leave out for today"): str,
+        },
+        _log_weight,
+        False,
+    ),
+    (
+        "list_gyms",
+        "List this person's openGym gyms and which one is active.",
+        lambda s: {},
+        _list_gyms,
+        True,
+    ),
+    (
+        "set_active_gym",
+        "Switch this person's active openGym gym, by its name or id.",
+        lambda s: {s.Required("gym", description="The gym's name or id"): str},
+        _set_gym,
+        False,
+    ),
+]
+
+
+if SUPPORTED:
+
+    class OpenGymTool(ha_llm.Tool):
+        """One openGym tool, bound to one API instance's identity rule."""
+
+        integration = DOMAIN
+
+        def __init__(
+            self,
+            name: str,
+            description: str,
+            params: Callable[[Any], dict],
+            body: Callable,
+            read_only: bool,
+            *,
+            shared: bool,
+            asks_name: bool,
+        ) -> None:
+            schemas = _schemas()
+            # What the tool body may read: never a profile, in either API.
+            self._validate = schemas.Schema(params(schemas))
+            fields = params(schemas)
+            if asks_name:
+                fields[
+                    schemas.Required(
+                        ATTR_PROFILE,
+                        description="The name of the person this is for, as they told you",
+                    )
+                ] = str
+            self.name = name
+            self.description = description
+            self.parameters = schemas.Schema(fields)
+            self._body = body
+            self._shared = shared
+            if annotations := getattr(ha_llm, "ToolAnnotations", None):
+                self.annotations = annotations(
+                    read_only=read_only,
+                    destructive=False,
+                    idempotent=read_only or name == "set_active_gym",
+                    open_world=False,
+                )
+
+        async def async_call(self, hass: HomeAssistant, tool_input: Any, llm_context: Any) -> Any:
+            try:
+                return _result(await self._run(hass, dict(tool_input.tool_args or {}), llm_context))
+            except AssistError as err:
+                return _result(err.data, error=True)
+
+        async def _run(self, hass: HomeAssistant, args: dict[str, Any], llm_context: Any):
+            user_id = speaker_user_id(llm_context)
+            # Read only on a shared device with nobody signed in; otherwise
+            # dropped unread, so a model can never point a tool elsewhere.
+            spoken = args.pop(ATTR_PROFILE, None)
+            if not self._shared or user_id is not None:
+                spoken = None
+            if user_id is None and not self._shared:
+                raise AssistError(NO_SPEAKER)
+            try:
+                args = self._validate(args)
+            except _invalid_types() as err:
+                raise AssistError(BAD_ARGS) from err
+            entry, client = _client(hass)
+            profile = await identify(client, user_id, spoken, shared=self._shared)
+            return await self._body(hass, entry, client, profile, args)
+
+    class OpenGymAPI(ha_llm.API):
+        """The per-person API; ``SHARED`` picks the shared-device rule."""
+
+        SHARED = False
+
+        async def async_get_api_instance(self, llm_context: Any) -> Any:
+            signed_in = speaker_user_id(llm_context) is not None
+            asks_name = self.SHARED and not signed_in
+            if not self.SHARED:
+                prompt = PROMPT
+            else:
+                prompt = SHARED_PROMPT_SIGNED_IN if signed_in else SHARED_PROMPT
+            tools = [
+                OpenGymTool(*spec, shared=self.SHARED, asks_name=asks_name) for spec in _TOOLS
+            ]
+            return ha_llm.APIInstance(
+                api=self, api_prompt=prompt, llm_context=llm_context, tools=tools
+            )
+
+    class OpenGymSharedAPI(OpenGymAPI):
+        SHARED = True
+
+
+_KEY = f"{DOMAIN}_assist"
+
+
+@callback
+def async_setup_assist(hass: HomeAssistant, entry: OpenGymConfigEntry) -> None:
+    """Register both APIs with the first loaded entry; drop them with the last."""
+    if not SUPPORTED:
+        _LOGGER.debug("This Home Assistant has no LLM API helper; openGym tools not offered")
+        return
+    state = hass.data.setdefault(_KEY, {"entries": set(), "unregister": []})
+    if not state["entries"]:
+        done: list[Callable[[], None]] = []
+        try:
+            done.append(
+                ha_llm.async_register_api(hass, OpenGymAPI(hass=hass, id=API_ID, name=API_NAME))
+            )
+            done.append(
+                ha_llm.async_register_api(
+                    hass,
+                    OpenGymSharedAPI(hass=hass, id=SHARED_API_ID, name=SHARED_API_NAME),
+                )
+            )
+        except (HomeAssistantError, TypeError) as err:
+            for undo in done:
+                undo()
+            _LOGGER.debug("openGym tools not offered to conversation agents: %r", err)
+            return
+        state["unregister"] = done
+    state["entries"].add(entry.entry_id)
+
+    @callback
+    def release() -> None:
+        state["entries"].discard(entry.entry_id)
+        if not state["entries"]:
+            for undo in state["unregister"]:
+                undo()
+            state["unregister"] = []
+
+    entry.async_on_unload(release)
