@@ -19,6 +19,7 @@ import { addSessionCookie, ingressMethod, LENGTH_HEADER, METHOD_HEADER, rewriteI
 import { BadRequest, readJsonBody, sendJson } from './json.js';
 import { NOT_RESPONDING, proxyRequest, withoutHopByHop } from './proxy.js';
 import { buildSummary, createStateReader } from './summary.js';
+import { CALENDAR_UNAVAILABLE, calendarEvents, parseRange } from './calendar.js';
 import { bearerMatches } from './token.js';
 
 // The Supervisor's ingress proxy. Exactly this address, not the hassio /23: the network's
@@ -65,10 +66,10 @@ export function forwardHeaders(req, peer) {
 /**
  * The request handler. `config`: { directAccess, webUrl, apiUrl, integrationToken, version,
  * opengymVersion, dataDir, envTz }. `internal`: createInternalClient(). `assistant`: createAssistant(). `effectiveRoutineId`:
- * upstream queue.js. `gymLib`: async () => gyms.js loadGymLib(), or null when it cannot be
+ * upstream queue.js. `calendarLib`: async () => calendar.js loadCalendarLib(), or null. `gymLib`: async () => gyms.js loadGymLib(), or null when it cannot be
  * loaded. `peerOf` is injectable for tests only; production uses the socket.
  */
-export function createGateway({ config, internal, effectiveRoutineId, gymLib = async () => null, assistant = null, llm = null, peerOf = socketPeer, log = console, now = () => Date.now() }) {
+export function createGateway({ config, internal, effectiveRoutineId, gymLib = async () => null, calendarLib = async () => null, assistant = null, llm = null, peerOf = socketPeer, log = console, now = () => Date.now() }) {
   const web = new URL(config.webUrl);
   const reader = createStateReader(config.dataDir);
 
@@ -99,6 +100,21 @@ export function createGateway({ config, internal, effectiveRoutineId, gymLib = a
     const state = await reader.read(profileId); // null: none yet; a symbol: unreadable
     if (typeof state === 'symbol') return sendJson(res, 502, NOT_RESPONDING);
     return sendJson(res, 200, { profile_id: profileId, ...describeGyms(state, lib) });
+  }
+
+  // GET /ha/v1/calendar?profile=&start=&end= (contract §7), read from disk like the summary.
+  async function calendarRoute(req, res) {
+    const params = new URL(req.url || '/', 'http://gateway').searchParams;
+    const range = parseRange(params);
+    if (range.error) return sendJson(res, 400, { error: range.error });
+    const profileId = params.get('profile');
+    const users = await internal.users();
+    if (!profileId || !users.some(u => u.id === profileId && !u.disabled)) return sendJson(res, 404, UNKNOWN_PROFILE);
+    const lib = await calendarLib();
+    if (!lib) return sendJson(res, 502, CALENDAR_UNAVAILABLE);
+    const state = await reader.read(profileId); // null: none yet; a symbol: unreadable
+    if (typeof state === 'symbol') return sendJson(res, 502, NOT_RESPONDING);
+    return sendJson(res, 200, { profile_id: profileId, ...calendarEvents(state, { ...range, now: now(), envTz: config.envTz, lib }) });
   }
 
   async function health(req, res) {
@@ -146,6 +162,7 @@ export function createGateway({ config, internal, effectiveRoutineId, gymLib = a
         const users = await internal.users();
         return sendJson(res, 200, await buildSummary(users, { reader, now: now(), envTz: config.envTz, effectiveRoutineId }));
       }
+      if (pathname === '/ha/v1/calendar' && req.method === 'GET') return await calendarRoute(req, res);
       const g = /^\/ha\/v1\/profiles\/([^/]+)\/(gyms|gym)$/.exec(pathname);
       if (g && req.method === (g[2] === 'gym' ? 'POST' : 'GET')) return await gymRoute(req, res, decodeId(g[1]), g[2]);
       const m = /^\/ha\/v1\/profiles\/([^/]+)\/bodyweight$/.exec(pathname);
