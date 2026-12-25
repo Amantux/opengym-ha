@@ -14,6 +14,7 @@ from custom_components.opengym.tests.common import (
     ALEX,
     CALENDAR_URL,
     SAM,
+    SUMMARY_URL,
     calls,
     setup_entry,
     summary,
@@ -158,4 +159,35 @@ async def test_a_huge_range_is_cut_to_the_days_events_exist_on(hass, aioclient_m
     assert await entity.async_get_events(
         hass, datetime(1, 1, 1, tzinfo=UTC), datetime(2000, 1, 1, tzinfo=UTC)
     ) == []
+    assert len(calls(aioclient_mock, "get", "/ha/v1/calendar")) == before
+
+
+async def test_turning_finished_workouts_off_clears_them_on_the_next_refresh(
+    hass, aioclient_mock, utc
+):
+    now_done = {
+        **DONE,
+        "date": "2026-10-22",
+        "start": "2026-10-22T09:30:00.000Z",
+        "end": "2026-10-22T10:30:00.000Z",
+    }
+    aioclient_mock.get(
+        CALENDAR_URL, json={"finished_workouts": True, "events": [now_done]}
+    )
+    entry = await setup_entry(hass, aioclient_mock, summary(ALEX))
+    calendar = _calendar_id(hass, entry, ALEX["id"])
+    assert hass.states.get(calendar).attributes["message"] == "✓ Push A"
+
+    # Switched off in openGym: the profile's rev does not change.
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(CALENDAR_URL, json={"finished_workouts": False, "events": [PLANNED]})
+    aioclient_mock.get(SUMMARY_URL, json=summary(ALEX))
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(calendar).attributes["message"] == "Pull B"
+
+    # Off, and nothing changed: no new fetch on a regular update.
+    before = len(calls(aioclient_mock, "get", "/ha/v1/calendar"))
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
     assert len(calls(aioclient_mock, "get", "/ha/v1/calendar")) == before

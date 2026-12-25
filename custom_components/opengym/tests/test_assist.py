@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -106,6 +107,42 @@ async def test_registered_with_the_entry_and_dropped_on_unload(hass, gym):
     assert await hass.config_entries.async_unload(gym.entry_id)
     ids = {a.id for a in ha_llm.async_get_apis(hass)}
     assert assist.API_ID not in ids and assist.SHARED_API_ID not in ids
+
+
+def _register_as_2024_11(hass, api) -> None:
+    """``async_register_api`` as Home Assistant 2024.11 has it: returns None."""
+    apis = ha_llm._async_get_apis(hass)
+    if api.id in apis:
+        raise ha_llm.HomeAssistantError(f"API {api.id} is already registered")
+    apis[api.id] = api
+
+
+@pytest.mark.parametrize("pop_available", [True, False])
+async def test_register_returning_none_unloads_and_sets_up_again(
+    hass, aioclient_mock, monkeypatch, pop_available
+):
+    from homeassistant.config_entries import ConfigEntryState
+
+    monkeypatch.setattr(ha_llm, "async_register_api", _register_as_2024_11)
+    if not pop_available:  # no way at all to remove an API: it stays for the process
+        original = assist._register
+        monkeypatch.setattr(
+            assist, "_register", lambda h, api: (original(h, api), lambda: None)[1]
+        )
+    aioclient_mock.get(PROFILES_URL, json=PROFILES)
+    entry = await setup_entry(hass, aioclient_mock)
+    for _ in range(2):
+        assert entry.state is ConfigEntryState.LOADED
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert entry.state is ConfigEntryState.NOT_LOADED
+        ids = {a.id for a in ha_llm.async_get_apis(hass)}
+        assert (assist.API_ID in ids) is not pop_available
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        ids = {a.id for a in ha_llm.async_get_apis(hass)}
+        assert {assist.API_ID, assist.SHARED_API_ID} <= ids
+    err, data = await _call(hass, assist.API_ID, HA_ALEX, "get_training_summary")
+    assert not err and data["profile_name"] == "Alex"
 
 
 async def test_per_person_tools_take_no_profile(hass, gym):
@@ -479,12 +516,119 @@ async def test_shared_right_pin_resets_the_count(hass, gym, aioclient_mock):
         assert not err, data
 
 
+async def test_shared_right_pin_for_one_profile_keeps_anothers_count(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[SAM["id"], ALEX["id"]], pins={SAM["id"]: "1234", ALEX["id"]: "5678"})
+    for _ in range(assist.PIN_ATTEMPTS - 1):
+        await _call(hass, assist.SHARED_API_ID, None, "list_gyms", profile="Sam", pin="9")
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, None, "get_training_summary", profile="Alex", pin="5678"
+    )
+    assert not err, data
+    # Alex's right PIN did not reset Sam's four failures: the fifth locks Sam out.
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "list_gyms", profile="Sam", pin="9")
+    assert err and data == {"error": assist.PIN_LOCKED}
+
+
+async def test_shared_pin_lockout_lasts_exactly_10_minutes(hass, gym, aioclient_mock, freezer):
+    _share(hass, gym, allowed=[SAM["id"]], pins={SAM["id"]: "1234"})
+    for _ in range(5):
+        await _call(hass, assist.SHARED_API_ID, None, "list_gyms", profile="Sam", pin="9")
+
+    async def right_pin() -> dict:
+        return (
+            await _call(
+                hass, assist.SHARED_API_ID, None, "get_training_summary", profile="Sam", pin="1234"
+            )
+        )[1]
+
+    freezer.tick(timedelta(minutes=9, seconds=59))
+    assert await right_pin() == {"error": assist.PIN_LOCKED}
+    freezer.tick(timedelta(seconds=1))
+    assert (await right_pin())["profile_name"] == "Sam"
+
+
 async def test_shared_system_user_gets_its_own_refusal(hass, gym, aioclient_mock):
     _share(hass, gym, allowed=[SAM["id"]])
     cloud = await hass.auth.async_create_system_user("Home Assistant Cloud")
     err, data = await _call(hass, assist.SHARED_API_ID, cloud.id, "get_training_summary", profile="Sam")
     assert err and data == {"error": assist.SYSTEM_USER}
     assert aioclient_mock.mock_calls == []
+
+
+async def test_shared_voip_system_user_on_a_tied_phone_acts_for_its_profile(
+    hass, gym, aioclient_mock
+):
+    # A VoIP phone runs the pipeline as the system "Voice over IP" user.
+    voip = await hass.auth.async_create_system_user("Voice over IP")
+    _share(hass, gym, devices={SATELLITE: SAM["id"]})
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, voip.id, "log_body_weight", device_id=SATELLITE, weight=170, unit="lb"
+    )
+    assert not err and data["profile_name"] == "Sam" and data["resolved_by"] == assist.BY_DEVICE
+    [write] = calls(aioclient_mock, "post", "/bodyweight")
+    assert str(write[1]) == bodyweight_url(SAM["id"])
+    api = next(a for a in ha_llm.async_get_apis(hass) if a.id == assist.SHARED_API_ID)
+    instance = await api.async_get_api_instance(_context(voip.id, SATELLITE))
+    assert instance.api_prompt == assist.SHARED_PROMPT_BOUND
+
+
+async def test_shared_system_user_never_resolves_through_ha_user_id(hass, gym, aioclient_mock):
+    voip = await hass.auth.async_create_system_user("Voice over IP")
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        PROFILES_URL,
+        json={
+            "profiles": [
+                {"id": SAM["id"], "name": "Sam", "admin": False, "ha_user_id": None},
+                {"id": ALEX["id"], "name": "Alex", "admin": True, "ha_user_id": voip.id},
+            ]
+        },
+    )
+    aioclient_mock.post(bodyweight_url(SAM["id"]), json={"entry": {}, "rev": 1})
+    aioclient_mock.post(bodyweight_url(ALEX["id"]), json={"entry": {}, "rev": 1})
+    # Tied to Sam: Sam, never the profile whose ha_user_id is the system user.
+    _share(hass, gym, devices={SATELLITE: SAM["id"]})
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, voip.id, "log_body_weight", device_id=SATELLITE, weight=1, unit="kg"
+    )
+    assert not err and data["profile_name"] == "Sam"
+    # Not tied and nobody allowed: refused, not Alex.
+    _share(hass, gym)
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, voip.id, "log_body_weight", device_id="other-phone", weight=1, unit="kg"
+    )
+    assert err and data == {"error": assist.NONE_ALLOWED}
+    assert not calls(aioclient_mock, "post", f"/profiles/{ALEX['id']}/")
+
+
+async def test_shared_system_user_on_an_untied_phone_follows_the_allowlist_and_pin(
+    hass, gym, aioclient_mock
+):
+    voip = await hass.auth.async_create_system_user("Voice over IP")
+    _share(hass, gym, allowed=[SAM["id"]], pins={SAM["id"]: "1234"})
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, voip.id, "get_training_summary", device_id=SATELLITE, profile="Sam"
+    )
+    assert err and data == {"error": assist.PIN_NEEDED}
+    err, data = await _call(
+        hass,
+        assist.SHARED_API_ID,
+        voip.id,
+        "get_training_summary",
+        device_id=SATELLITE,
+        profile="Sam",
+        pin="1234",
+    )
+    assert not err and data["profile_name"] == "Sam" and data["resolved_by"] == assist.BY_NAME
+
+
+async def test_per_person_system_user_still_refuses(hass, gym, aioclient_mock):
+    voip = await hass.auth.async_create_system_user("Voice over IP")
+    _share(hass, gym, devices={SATELLITE: SAM["id"]})
+    err, data = await _call(
+        hass, assist.API_ID, voip.id, "get_training_summary", device_id=SATELLITE
+    )
+    assert err and data == {"error": assist.NO_PROFILE}
 
 
 # --- shared devices: context stands in for a name that was not said ---
@@ -501,17 +645,64 @@ def _training(aioclient_mock, *active: dict, **extra: Any) -> None:
     aioclient_mock.get(TRAINING_URL, json={"cursor": "0123456789abcdef", "profiles": profiles}, **extra)
 
 
-async def test_shared_no_name_acts_for_the_one_allowed_profile_training(hass, gym, aioclient_mock):
+async def test_shared_no_name_reads_for_the_one_allowed_profile_training(hass, gym, aioclient_mock):
     _share(hass, gym, allowed=[ALEX["id"], SAM["id"]])
     _training(aioclient_mock, SAM)
-    err, data = await _call(hass, assist.SHARED_API_ID, None, "log_body_weight", weight=170, unit="lb")
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "get_training_summary")
     assert not err
     assert data["profile_name"] == "Sam" and data["resolved_by"] == assist.BY_TRAINING
-    [write] = calls(aioclient_mock, "post", "/bodyweight")
-    assert str(write[1]) == bodyweight_url(SAM["id"])
     # Asked live, without a cursor (answered at once, never the long poll).
     [asked] = calls(aioclient_mock, "get", "/ha/v1/training")
     assert "since" not in str(asked[1])
+
+
+async def test_shared_weigh_in_for_whoever_is_training_asks_first_then_writes_when_named(
+    hass, gym, aioclient_mock
+):
+    _share(hass, gym, allowed=[ALEX["id"], SAM["id"]])
+    _training(aioclient_mock, SAM)
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "log_body_weight", weight=170, unit="lb")
+    assert err
+    assert data == {
+        "error": "Nothing was done yet: this would log 170 lb for Sam, who is working out. "
+        "Confirm with them, then call again with profile: Sam.",
+        "needs_confirmation": True,
+        "profile_name": "Sam",
+        "resolved_by": assist.BY_TRAINING,
+    }
+    assert not calls(aioclient_mock, "post", "/bodyweight")
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, None, "log_body_weight", weight=170, unit="lb", profile="Sam"
+    )
+    assert not err and data["profile_name"] == "Sam" and data["resolved_by"] == assist.BY_NAME
+    [write] = calls(aioclient_mock, "post", "/bodyweight")
+    assert str(write[1]) == bodyweight_url(SAM["id"])
+
+
+async def test_shared_gym_switch_for_the_only_allowed_profile_asks_first(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[NOVA["id"]])
+    _training(aioclient_mock)
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "set_active_gym", gym="Home")
+    assert err
+    assert data == {
+        "error": "Nothing was done yet: this would switch Nova's active gym to Home. "
+        "Confirm with them, then call again with profile: Nova.",
+        "needs_confirmation": True,
+        "profile_name": "Nova",
+        "resolved_by": assist.BY_ONLY_ALLOWED,
+    }
+    assert _profile_calls(aioclient_mock) == []
+
+
+async def test_shared_weigh_in_for_the_only_allowed_profile_names_the_date(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[SAM["id"]])
+    _training(aioclient_mock)
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, None, "log_body_weight", weight=80.2, unit="kg", date="2026-10-20"
+    )
+    assert err and data["needs_confirmation"] is True
+    assert data["error"].startswith("Nothing was done yet: this would log 80.2 kg on 2026-10-20 for Sam.")
+    assert _profile_calls(aioclient_mock) == []
 
 
 async def test_shared_said_name_wins_over_who_is_training(hass, gym, aioclient_mock):

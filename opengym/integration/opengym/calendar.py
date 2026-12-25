@@ -105,6 +105,10 @@ class OpenGymCalendar(OpenGymProfileEntity, CalendarEntity):
         # document (its rev) or the date changes, never from a property.
         self._window: list[CalendarEvent] = []
         self._window_key: tuple[Any, date] | None = None
+        # Whether the window lists finished workouts. Turning that off in
+        # openGym does not change the rev, so while it is on the window is
+        # fetched again on every coordinator update and clears on the next.
+        self._window_shows_done = False
         self._fetching = False
 
     @property
@@ -125,7 +129,9 @@ class OpenGymCalendar(OpenGymProfileEntity, CalendarEntity):
     @callback
     def _schedule_window_refresh(self) -> None:
         key = (self.profile.get("rev"), dt_util.now().date())
-        if self._fetching or key == self._window_key or not self.available:
+        if self._fetching or not self.available:
+            return
+        if key == self._window_key and not self._window_shows_done:
             return
         self._fetching = True
         self.hass.async_create_task(self._async_refresh_window(key))
@@ -133,7 +139,9 @@ class OpenGymCalendar(OpenGymProfileEntity, CalendarEntity):
     async def _async_refresh_window(self, key: tuple[Any, date]) -> None:
         now = dt_util.now()
         try:
-            self._window = await self._fetch(now - _WINDOW_BEFORE, now + _WINDOW_AHEAD)
+            self._window, self._window_shows_done = await self._fetch(
+                now - _WINDOW_BEFORE, now + _WINDOW_AHEAD
+            )
             self._window_key = key
         except HomeAssistantError as err:
             # Kept as it was; the next coordinator refresh tries again.
@@ -145,10 +153,13 @@ class OpenGymCalendar(OpenGymProfileEntity, CalendarEntity):
     async def async_get_events(
         self, hass: HomeAssistant, start_date: datetime, end_date: datetime
     ) -> list[CalendarEvent]:
-        return await self._fetch(start_date, end_date)
+        return (await self._fetch(start_date, end_date))[0]
 
-    async def _fetch(self, start_date: datetime, end_date: datetime) -> list[CalendarEvent]:
-        """Events overlapping [start_date, end_date), asked for in 120-day pieces.
+    async def _fetch(
+        self, start_date: datetime, end_date: datetime
+    ) -> tuple[list[CalendarEvent], bool]:
+        """Events overlapping [start_date, end_date), asked for in 120-day pieces,
+        and whether any piece said finished workouts are listed.
 
         The range is first cut to the days events can exist on, so any request
         is at most two gateway calls; nothing exists outside it.
@@ -159,10 +170,11 @@ class OpenGymCalendar(OpenGymProfileEntity, CalendarEntity):
         first_dt = max(start_date, now - _EVENTS_BEFORE)
         last_dt = min(end_date, now + _EVENTS_AHEAD)
         if first_dt > last_dt:
-            return []
+            return [], False
         first = dt_util.as_local(first_dt).date()
         last = dt_util.as_local(last_dt).date()
         events: list[CalendarEvent] = []
+        shows_done = False
         day = first
         while day <= last:
             piece_end = min(last, day + timedelta(days=_MAX_SPAN - 1))
@@ -174,9 +186,10 @@ class OpenGymCalendar(OpenGymProfileEntity, CalendarEntity):
                 # Our own text (coordinator.py), never the gateway's body.
                 raise HomeAssistantError(str(err)) from err
             events.extend(e for e in map(to_event, data["events"]) if e is not None)
+            shows_done = shows_done or data.get("finished_workouts") is True
             day = piece_end + timedelta(days=1)
         return [
             e
             for e in events
             if e.end_datetime_local > start_date and e.start_datetime_local < end_date
-        ]
+        ], shows_done

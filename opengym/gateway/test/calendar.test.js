@@ -193,6 +193,8 @@ test('the route: finished workouts follow the person\'s own feed switch, asked a
   assert.deepEqual(await kinds(gw), ['planned']); // feed on, workouts not included
   feed = { on: true, done: 'true' };
   assert.deepEqual(await kinds(gw), ['planned']); // not a clear yes
+  feed = { on: false, done: true };
+  assert.deepEqual(await kinds(gw), ['planned']); // workouts included, but the feed is off
   feed = { on: true, done: true };
   assert.deepEqual(await kinds(gw), ['done']);
   assert.ok(api.calls.every(c => c.headers.authorization === 'Bearer s-alex'));
@@ -201,4 +203,30 @@ test('the route: finished workouts follow the person\'s own feed switch, asked a
   assert.deepEqual(await kinds(gw), ['planned']); // no session for the person
   session = async b => [200, { token: `s-${b.uid}` }];
   assert.deepEqual(await kinds(await start('http://127.0.0.1:9')), ['planned']); // openGym not answering
+});
+
+test('the route: the feed is asked as the REQUESTED profile, never another one', async () => {
+  const dataDir = tmpDir('gw-cal-');
+  fs.writeFileSync(path.join(dataDir, 'state-alex.json'), JSON.stringify(DOC));
+  fs.writeFileSync(path.join(dataDir, 'state-sam.json'), JSON.stringify(DOC));
+  const feeds = { 'Bearer s-alex': { on: false }, 'Bearer s-sam': { on: true, done: true } };
+  const api = await startFakeApi({ 'GET /api/calendar': async req => (feeds[req.headers.authorization] ? [200, feeds[req.headers.authorization]] : [401, {}]) });
+  cleanups.push(api.close);
+  const minted = [];
+  const internal = await startFakeInternal({
+    'GET /internal/users': async () => [200, { users: [{ id: 'alex', name: 'Alex' }, { id: 'sam', name: 'Sam' }] }],
+    'POST /internal/session': async b => { minted.push(b.uid); return [200, { token: `s-${b.uid}` }]; },
+  });
+  cleanups.push(internal.close);
+  const gw = await startGateway({ socketPath: internal.socketPath, config: { dataDir, apiUrl: api.url }, calendarLib: async () => lib, now: () => NOW });
+  cleanups.push(gw.close);
+  const kinds = async profile => {
+    const r = await request(gw.url, { path: `/ha/v1/calendar?profile=${profile}&start=2026-10-19&end=2026-10-19`, headers: [['Authorization', `Bearer ${TOKEN}`]] });
+    assert.equal(r.status, 200);
+    return JSON.parse(r.body.toString()).events.map(e => e.kind);
+  };
+
+  assert.deepEqual(await kinds('sam'), ['done']); // Sam shares workouts
+  assert.deepEqual(await kinds('alex'), ['planned']); // Alex does not, whoever asked before
+  assert.deepEqual(minted, ['sam', 'alex']);
 });

@@ -315,7 +315,9 @@ by assistants:
   Integrations → Calendar feed). Then, as in that feed, the workouts of the last 90 days are timed
   events, "✓ Push A", with the number of sets and the exercises, and a past day you trained shows
   the workout instead of the plan. Turning the feed off, or leaving finished workouts out of it,
-  removes them from Home Assistant too, and a past day shows its plan again.
+  removes them from Home Assistant too (the calendar's state within about a minute), and a past
+  day shows its plan again. Turning them on shows in the calendar view at once and in its state
+  after the next change to that profile, or the next day.
 
 The calendar is on during today's planned session (and while a finished workout's time runs).
 Ask an assistant "what am I training
@@ -521,8 +523,12 @@ with a message saying where to set it. There are three settings; use the stronge
   can be overheard by anyone in the room; it passes through whichever AI provider the agent uses
   and the conversation history; Home Assistant writes it to its log if you turn on debug logging
   for conversations; and it is stored in Home Assistant's configuration (openGym leaves it out of
-  its diagnostics and never logs it). Tying the
-  device to the person, or the per-person **openGym** choice above, is the stronger option.
+  its diagnostics and never logs it). **A PIN once said stays in the assistant's conversation for
+  about 5 minutes after the last thing said to that device** (Home Assistant keeps a voice
+  device's conversation until it has been idle for 5 minutes, `CONVERSATION_TIMEOUT` in Home
+  Assistant 2026.10), so the assistant can pass it again for someone who speaks to the same
+  device right after, without them saying it. Where that matters, tie the device to the person,
+  or use the per-person **openGym** choice above: both are the stronger option.
 
 **How a device that is not tied decides who it is for**, in this order, among the picked
 profiles only:
@@ -537,7 +543,13 @@ profiles only:
 3. **The only picked person**, if exactly one profile is picked.
 4. Otherwise the assistant asks "Who is this for?".
 
-The assistant says back whom it acted for ("Logged 80.2 kg for Alex, who is working out"). If
+**Steps 2 and 3 only answer questions on their own.** A change they would decide (logging a
+weigh-in, switching the gym) is not made on the first try: the assistant is told whom it would
+be for ("This would log 80.2 kg for Alex, who is working out") and asks you to confirm, and it
+is saved once the request names that person. A name you say, a tied device or a signed-in person
+saves at once.
+
+The assistant says back whom it acted for ("Logged 80.2 kg for Alex"). If
 openGym cannot tell who is training (an older add-on, or it does not answer in time), that step
 is skipped; the request is never refused for it. **Context only stands in for the name, never for
 a PIN:** if the person it lands on has a PIN, the assistant asks for that person's PIN first.
@@ -545,12 +557,18 @@ a PIN:** if the person it lands on has a PIN, the assistant asks for that person
 Changes apply at once, without restarting anything. Nothing on a shared device can delete
 anything, whatever is set.
 
-**Known limit: requests made as a Home Assistant service account.** Home Assistant Cloud (the
-path Alexa and Google Assistant use) acts as its own built-in account, not as a person and not
-from a voice device. A request that reaches the assistant that way counts as signed in, but as
-nobody with an openGym profile, so it is refused and nothing happens: on the shared-device choice
-with "this request came from a Home Assistant service account", on **openGym** with "you have no
-openGym profile".
+**VoIP phones.** A phone connected through Home Assistant's Voice over IP integration speaks as
+Home Assistant's built-in "Voice over IP" account, not as a person. On the shared-device choice
+that account counts as nobody signed in, so the phone follows the rules above like any other
+voice device: tie it to one person, or use the picked names and PINs. It never stands for a
+profile of its own. On **openGym** (per person) a phone is refused with "you have no openGym
+profile".
+
+**Known limit: other Home Assistant service accounts.** Home Assistant Cloud (the path Alexa and
+Google Assistant use) and other built-in accounts act as an account, not as a person, and not
+from a voice device. Such a request is refused and nothing happens, even when names are picked
+above: on the shared-device choice with "this request came from a Home Assistant service
+account", on **openGym** with "you have no openGym profile".
 
 ### Which one: these tools or Assistant access
 

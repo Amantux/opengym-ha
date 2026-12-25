@@ -636,8 +636,10 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
     (or two), or a profile list without `ha_user_id` (old add-on) → refuse. No `profile` argument;
     one the model sends anyway is dropped unread.
   - `opengym_shared` ("openGym (shared device)"): with a user id, exactly the rule above and any
-    `profile`, `pin` or device binding is ignored (a `system_generated` HA user → its own refusal
-    before any request). Without one, read from the entry's options at call time (no reload):
+    `profile`, `pin` or device binding is ignored. A `system_generated` HA user (a VoIP phone's
+    "Voice over IP" account) is never matched by `ha_user_id` here: with an `llm_context.device_id`
+    it counts as no user id (the rules below); without one → its own refusal before any request.
+    Without one, read from the entry's options at call time (no reload):
     1. `llm_context.device_id` in `shared_devices` (`{device_id: profile_id}`) → that profile
        only, no `profile`/`pin` parameters offered or read, no PIN; bound profile not enabled →
        refuse.
@@ -650,7 +652,11 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
        "candidates": [allowed names]}` (several training → `"training": [their names]` and those
        first in `candidates`) and nothing else is called. A name or `pin` that is not a string →
        refuse. Results add `resolved_by`: `device` | `name` | `training` | `only_allowed`
-       (absent for a signed-in user).
+       (absent for a signed-in user). A write tool (`log_body_weight`, `set_active_gym`)
+       resolved by `training` or `only_allowed` writes nothing and returns `{"error": "Nothing
+       was done yet: this would <what> for <name>[, who is working out]. Confirm with them, then
+       call again with profile: <name>.", "needs_confirmation": true, "profile_name",
+       "resolved_by"}`; reads answer at once.
     3. `shared_pins` (`{profile_id: "4-8 digits"}`) has the match (however it was found) →
        `pin` must equal it (`hmac.compare_digest`) on every tool, reads included; missing /
        wrong → refuse after only the profile (and training) lookup; missing for a profile found

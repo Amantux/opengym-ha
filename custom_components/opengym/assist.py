@@ -9,7 +9,9 @@ Two LLM APIs, each a separate choice the owner makes for a conversation agent:
   profile. No tool takes a profile.
 - ``opengym_shared`` ("openGym (shared device)"): the same tools for a voice
   device nobody is signed in on. A signed-in speaker is still mapped exactly as
-  above and any name, PIN or device binding is ignored. Without a user id, in
+  above and any name, PIN or device binding is ignored. A system-generated user
+  (a VoIP phone's "Voice over IP" account) counts as nobody when the call comes
+  from a voice device and is refused without one. Without a user id, in
   this order (all read from the entry's options at call time, so a change in
   the options flow applies at once):
 
@@ -23,7 +25,9 @@ Two LLM APIs, each a separate choice the owner makes for a conversation agent:
      context stands in for it: the one allowed profile training right now
      (asked live from ``GET /ha/v1/training``), else the only allowed profile;
      anything else refuses with the candidates. Context only replaces the
-     name, never the PIN.
+     name, never the PIN, and only for reads: a write it would decide
+     (log_body_weight, set_active_gym) returns ``needs_confirmation`` naming
+     the person instead, and writes once the call names them.
   3. A profile with a PIN (``CONF_SHARED_PINS``) also needs the matching
      ``pin`` on every call, reads included; 5 wrong PINs lock that profile's
      PIN for 10 minutes (in memory, across devices).
@@ -175,10 +179,27 @@ def _pin_needed_for(name: str, how: str) -> str:
     )
 
 
+def _confirm_first(name: str, how: str, tool: str, args: dict[str, Any]) -> AssistError:
+    """The refusal for a write whose profile came from context, naming who it would hit."""
+    if tool == "log_body_weight":
+        on = f" on {args['date']}" if "date" in args else ""
+        what = f"log {args['weight']:g} {args['unit']}{on} for {name}"
+    else:
+        what = f"switch {name}'s active gym to {args['gym']}"
+    why = ", who is working out" if how == BY_TRAINING else ""
+    return AssistError(
+        f"Nothing was done yet: this would {what}{why}. Confirm with them, then call again "
+        f"with profile: {name}.",
+        needs_confirmation=True,
+        profile_name=name,
+        resolved_by=how,
+    )
+
+
 SYSTEM_USER = (
     "This request came from a Home Assistant service account (for example Home Assistant "
-    "Cloud, for Alexa or Google Assistant), not a person, so openGym did nothing. Use a Home "
-    "Assistant voice device or the Home Assistant app instead."
+    "Cloud, for Alexa or Google Assistant), not a person or a voice device, so openGym did "
+    "nothing. Use a Home Assistant voice device or the Home Assistant app instead."
 )
 WHICH_GYM = "Nothing was changed: no single gym has that name. Use one of these."
 
@@ -197,7 +218,9 @@ SHARED_PROMPT = (
     "request. If the person did not say who they are, call the tool "
     "without `profile` first: openGym may know from context (for example the one person who is "
     "working out right now). If the tool answers that it needs a name, ask \"Who is this for?\" "
-    "and pass the answer as `profile`. Always say back the `profile_name` from the result when "
+    "and pass the answer as `profile`. If a tool answers `needs_confirmation`, ask the person "
+    "whether it is for the one it names, and only if they say yes call it again with that "
+    "`profile`. Always say back the `profile_name` from the result when "
     "confirming (\"Logged 80.2 kg for Alex\"), and when `resolved_by` is `training`, say so "
     "(\"for Alex, who is working out\"). If a tool says a PIN is needed, ask the "
     "person for their openGym PIN and pass it as `pin` on each openGym call for this request. "
@@ -264,6 +287,26 @@ def device_id_of(llm_context: Any) -> str | None:
     """The voice device behind the request (an assist satellite's device), or None."""
     device_id = getattr(llm_context, "device_id", None)
     return device_id if isinstance(device_id, str) and device_id else None
+
+
+async def person_user_id(hass: HomeAssistant, llm_context: Any, *, shared: bool) -> str | None:
+    """The user id that decides who a call is for: a person's, or None for nobody.
+
+    On the shared API a system-generated user (a VoIP phone runs its pipeline
+    as the "Voice over IP" account) is nobody, never a profile's ``ha_user_id``:
+    from a voice device the shared-device rules then apply; without one (Home
+    Assistant Cloud, the Supervisor) the call is refused. The per-person API
+    keeps every user id as it is.
+    """
+    user_id = speaker_user_id(llm_context)
+    if user_id is None or not shared:
+        return user_id
+    user = await hass.auth.async_get_user(user_id)
+    if user is None or not user.system_generated:
+        return user_id
+    if device_id_of(llm_context) is None:
+        raise AssistError(SYSTEM_USER)
+    return None
 
 
 def _shared_options(
@@ -333,10 +376,6 @@ async def identify(
     """
     if user_id is None and not shared:
         raise AssistError(NO_SPEAKER)
-    if user_id is not None and shared:
-        user = await hass.auth.async_get_user(user_id)
-        if user is not None and user.system_generated:
-            raise AssistError(SYSTEM_USER)
     allowed, devices, pins = _shared_options(entry)
     bound = devices.get(device_id) if user_id is None and device_id else None
     if user_id is None and bound is None and not allowed:
@@ -598,6 +637,7 @@ if SUPPORTED:
             self.parameters = schemas.Schema(fields)
             self._body = body
             self._shared = shared
+            self._read_only = read_only
             if annotations := getattr(ha_llm, "ToolAnnotations", None):
                 self.annotations = annotations(
                     read_only=read_only,
@@ -613,7 +653,7 @@ if SUPPORTED:
                 return _result(err.data, error=True)
 
         async def _run(self, hass: HomeAssistant, args: dict[str, Any], llm_context: Any):
-            user_id = speaker_user_id(llm_context)
+            user_id = await person_user_id(hass, llm_context, shared=self._shared)
             # Read only on a shared device with nobody signed in; otherwise
             # dropped unread, so a model can never point a tool elsewhere.
             spoken = args.pop(ATTR_PROFILE, None)
@@ -642,6 +682,9 @@ if SUPPORTED:
                 pin=pin,
                 device_id=device_id,
             )
+            if how in (BY_TRAINING, BY_ONLY_ALLOWED) and not self._read_only:
+                # Context guessed who this is for: a write waits until the call names them.
+                raise _confirm_first(_name(profile), how, self.name, args)
             result = await self._body(hass, entry, client, profile, args)
             return result if how is None else result | {"resolved_by": how}
 
@@ -651,7 +694,12 @@ if SUPPORTED:
         SHARED = False
 
         async def async_get_api_instance(self, llm_context: Any) -> Any:
-            signed_in = speaker_user_id(llm_context) is not None
+            try:
+                signed_in = (
+                    await person_user_id(self.hass, llm_context, shared=self.SHARED) is not None
+                )
+            except AssistError:
+                signed_in = False  # the tools refuse on their own
             bound = False
             if self.SHARED and not signed_in and (device_id := device_id_of(llm_context)):
                 try:
@@ -682,6 +730,37 @@ if SUPPORTED:
 _KEY = f"{DOMAIN}_assist"
 
 
+def _register(hass: HomeAssistant, api: Any) -> Callable[[], None]:
+    """Register ``api``; return what removes it again.
+
+    Home Assistant before 2025 returns None from ``async_register_api`` and
+    has no public way to remove an API (2024.11 helpers/llm.py: the APIs live
+    in the dict ``_async_get_apis(hass)`` returns, nothing pops them). There
+    the undo removes our own object from that dict when it is still there,
+    and does nothing if this Home Assistant has no such dict; ``_already_ours``
+    then lets the next setup keep the one left registered.
+    """
+    undo = ha_llm.async_register_api(hass, api)
+    if callable(undo):
+        return undo
+    get_apis = getattr(ha_llm, "_async_get_apis", None)
+
+    @callback
+    def unregister() -> None:
+        apis = get_apis(hass) if callable(get_apis) else None
+        if isinstance(apis, dict) and apis.get(api.id) is api:
+            apis.pop(api.id)
+
+    return unregister
+
+
+def _already_ours(hass: HomeAssistant, api_id: str) -> bool:
+    """True when an openGym API with this id is still registered (left by an older setup)."""
+    return any(
+        a.id == api_id and isinstance(a, OpenGymAPI) for a in ha_llm.async_get_apis(hass)
+    )
+
+
 @callback
 def async_setup_assist(hass: HomeAssistant, entry: OpenGymConfigEntry) -> None:
     """Register both APIs with the first loaded entry; drop them with the last."""
@@ -692,15 +771,14 @@ def async_setup_assist(hass: HomeAssistant, entry: OpenGymConfigEntry) -> None:
     if not state["entries"]:
         done: list[Callable[[], None]] = []
         try:
-            done.append(
-                ha_llm.async_register_api(hass, OpenGymAPI(hass=hass, id=API_ID, name=API_NAME))
-            )
-            done.append(
-                ha_llm.async_register_api(
-                    hass,
-                    OpenGymSharedAPI(hass=hass, id=SHARED_API_ID, name=SHARED_API_NAME),
-                )
-            )
+            for api in (
+                OpenGymAPI(hass=hass, id=API_ID, name=API_NAME),
+                OpenGymSharedAPI(hass=hass, id=SHARED_API_ID, name=SHARED_API_NAME),
+            ):
+                # The APIs read the entry at call time, so one an older setup
+                # could not remove still works and is kept as it is.
+                if not _already_ours(hass, api.id):
+                    done.append(_register(hass, api))
         except (HomeAssistantError, TypeError) as err:
             for undo in done:
                 undo()
