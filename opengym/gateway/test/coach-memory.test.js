@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DIRECT_OFF, INGRESS_PEER } from '../src/gateway.js';
-import { clean, LIMITS, profileDir, SOUL_TEMPLATE, sweepDeleted, writeAtomic } from '../src/coach-memory.js';
+import { appendNote, clean, etagOf, LIMITS, NOTE_LIMIT, profileDir, SAVED_HEADING, SOUL_TEMPLATE, sweepDeleted, writeAtomic } from '../src/coach-memory.js';
 import { haSessionStore, json, request, startFakeApi, startFakeInternal, startGateway, tmpDir } from './helpers/servers.js';
 
 const cleanups = [];
@@ -19,7 +19,7 @@ const MD = ['Content-Type', 'text/markdown; charset=utf-8'];
 const JSON_T = ['Content-Type', 'application/json'];
 const as = ha => [['X-Remote-User-Id', ha], ['X-Remote-User-Name', ha.slice(0, 1)]];
 
-async function setup({ peer = INGRESS_PEER, directAccess = false, dir = tmpDir('gw-mem-'), api = null } = {}) {
+async function setup({ peer = INGRESS_PEER, directAccess = false, dir = tmpDir('gw-mem-'), api = null, now } = {}) {
   const store = haSessionStore({ disabled: new Set([HA_OFF]) });
   const internal = track(await startFakeInternal({
     'POST /internal/ha-session': store.handler,
@@ -27,7 +27,7 @@ async function setup({ peer = INGRESS_PEER, directAccess = false, dir = tmpDir('
   }));
   const fakeApi = api ? track(await startFakeApi(api)) : null;
   const gw = track(await startGateway({
-    peer, socketPath: internal.socketPath,
+    peer, socketPath: internal.socketPath, now,
     config: { directAccess, coachMemoryDir: dir, ...(fakeApi ? { apiUrl: fakeApi.url } : {}) },
   }));
   const call = (method, p, headers = [], body = null) => request(gw.url, { method, path: p, headers, body });
@@ -39,7 +39,7 @@ test('ingress: GET answers empty documents, the setting off, the limits and the 
   const r = await call('GET', '/ha/coach-memory', as(HA_A));
   assert.equal(r.status, 200);
   assert.equal(r.headers['cache-control'], 'no-store');
-  assert.deepEqual(json(r), { memory: '', soul: '', soul_enabled: false, limits: LIMITS, soul_template: SOUL_TEMPLATE });
+  assert.deepEqual(json(r), { memory: '', soul: '', soul_enabled: false, memory_etag: etagOf(''), limits: LIMITS, soul_template: SOUL_TEMPLATE });
   for (const h of ['## Who you are coaching', '## How to talk to me', '## What matters most', '## Never do']) assert.ok(SOUL_TEMPLATE.includes(h), h);
 });
 
@@ -212,4 +212,130 @@ test("a deleted profile's folder is swept; live and disabled ones stay; a failed
   assert.deepEqual(fs.readdirSync(dir).sort(), ['gone1', 'live1', 'off1', 'stray.txt']);
   assert.equal(await sweepDeleted({ dir, internal: { users: async () => users }, log: quiet }), 1);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['live1', 'off1', 'stray.txt']);
+});
+
+// ---- POST /ha/coach-memory/memory/append: a note saved from a Coach answer -------------------
+
+const DAY = Date.parse('2026-12-24T23:30:00Z'); // UTC date 2026-12-24
+const APPEND = '/ha/coach-memory/memory/append';
+const note = (ha, text, extra = []) => [APPEND, [...as(ha), JSON_T, ...extra], JSON.stringify({ text })];
+
+test('append: a dated bullet under one heading, created once at the end; returns the length and limit', async () => {
+  const { call, store, dir } = await setup({ now: () => DAY });
+  assert.equal((await call('PUT', '/ha/coach-memory/memory', [...as(HA_A), MD], '# Me\n- left shoulder\n')).status, 200);
+  const r1 = await call('POST', ...note(HA_A, '  Deload weeks: keep the sets, halve the weight  '));
+  assert.equal(r1.status, 200);
+  const file = path.join(dir, store.users[0].id, 'MEMORY.md');
+  assert.equal(fs.readFileSync(file, 'utf8'), `# Me\n- left shoulder\n\n${SAVED_HEADING}\n\n- 2026-12-24: Deload weeks: keep the sets, halve the weight\n`);
+  assert.equal(json(r1).duplicate, false);
+  assert.equal(json(r1).length, fs.readFileSync(file, 'utf8').length);
+  assert.equal(json(r1).limit, LIMITS.memory);
+  assert.equal(json(r1).memory_etag, etagOf(fs.readFileSync(file, 'utf8')));
+  await call('POST', ...note(HA_A, 'Two lines\n\nsecond line'));
+  const text = fs.readFileSync(file, 'utf8');
+  assert.equal(text.split(SAVED_HEADING).length, 2, 'the heading exists once');
+  assert.ok(text.endsWith('- 2026-12-24: Deload weeks: keep the sets, halve the weight\n- 2026-12-24: Two lines\n  second line\n'), text);
+});
+
+test('append: into the existing section, before the next heading; a note on an empty memory', () => {
+  assert.equal(appendNote('', 'x', '2026-01-02').text, `${SAVED_HEADING}\n\n- 2026-01-02: x\n`);
+  const doc = `# Me\n\n${SAVED_HEADING}\n\n- 2026-01-01: a\n\n## Later\n- b\n`;
+  assert.equal(appendNote(doc, 'c', '2026-01-02').text, `# Me\n\n${SAVED_HEADING}\n\n- 2026-01-01: a\n- 2026-01-02: c\n\n## Later\n- b\n`);
+});
+
+test('append: an identical note under the heading is not added twice; the same text elsewhere does not count', async () => {
+  const { call, store, dir } = await setup({ now: () => DAY });
+  await call('PUT', '/ha/coach-memory/memory', [...as(HA_A), MD], '- hotel gym only\n');
+  assert.equal(json(await call('POST', ...note(HA_A, 'hotel gym only'))).duplicate, false, 'outside the heading it is not a duplicate');
+  const file = path.join(dir, store.users[0].id, 'MEMORY.md');
+  const before = fs.readFileSync(file, 'utf8');
+  for (const t of ['hotel gym only', '  hotel gym only\n']) {
+    const r = await call('POST', ...note(HA_A, t));
+    assert.equal(r.status, 200);
+    assert.equal(json(r).duplicate, true);
+  }
+  assert.equal(json(await call('POST', ...note(HA_A, 'a\nb'))).duplicate, false);
+  assert.equal(json(await call('POST', ...note(HA_A, 'a\n\nb'))).duplicate, true, 'a multi-line note is matched too');
+  assert.equal(fs.readFileSync(file, 'utf8').split('hotel gym only').length, before.split('hotel gym only').length, 'duplicates added nothing');
+});
+
+test('append: over the memory limit is 409 with what to do, and the file stays byte-identical', async () => {
+  const { call, store, dir } = await setup({ now: () => DAY });
+  const full = 'x'.repeat(LIMITS.memory - 20);
+  await call('PUT', '/ha/coach-memory/memory', [...as(HA_A), MD], full);
+  const file = path.join(dir, store.users[0].id, 'MEMORY.md');
+  const before = fs.readFileSync(file);
+  const r = await call('POST', ...note(HA_A, 'short note'));
+  assert.equal(r.status, 409);
+  assert.match(json(r).error, /Coach memory is full .*Open Coach memory, remove what is no longer true/);
+  assert.ok(fs.readFileSync(file).equals(before), 'nothing dropped, nothing truncated');
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['MEMORY.md'], 'no temp file left');
+});
+
+test('append: a note is 1 to 600 characters after trimming; control characters stripped; JSON only', async () => {
+  const { call, store, dir } = await setup({ now: () => DAY });
+  assert.equal((await call('POST', ...note(HA_A, ' \n\t '))).status, 400);
+  assert.equal((await call('POST', ...note(HA_A, 'y'.repeat(NOTE_LIMIT + 1)))).status, 413);
+  assert.equal((await call('POST', ...note(HA_A, 'y'.repeat(NOTE_LIMIT)))).status, 200);
+  assert.equal((await call('POST', APPEND, [...as(HA_A), MD], 'plain')).status, 415);
+  assert.equal((await call('POST', APPEND, [...as(HA_A), ['Content-Type', 'text/plain']], '{"text":"x"}')).status, 415);
+  assert.equal((await call('POST', APPEND, [...as(HA_A), JSON_T], '{"text": 3}')).status, 400);
+  const r = await call('POST', ...note(HA_A, 'bell\u0007 esc\u001b[31m red\u0085\r\nnext\tline'));
+  assert.equal(r.status, 200);
+  assert.ok(json(r).memory.endsWith('- 2026-12-24: bell esc[31m red\n  next\tline\n'), json(r).memory);
+  assert.ok(fs.readFileSync(path.join(dir, store.users[0].id, 'MEMORY.md'), 'utf8').endsWith('red\n  next\tline\n'));
+});
+
+test('append: identity required; cross-site refused; A never appends to B', async () => {
+  const { call, store, dir, internal } = await setup({ now: () => DAY });
+  const r = await call('POST', APPEND, [JSON_T], JSON.stringify({ text: 'x' }));
+  assert.equal(r.status, 401);
+  assert.match(json(r).error, /Home Assistant sidebar/);
+  assert.equal(internal.calls.length, 0);
+  assert.deepEqual(fs.readdirSync(dir), [], 'nothing written without an identity');
+  assert.equal((await call('POST', ...note(HA_A, 'x', [['Sec-Fetch-Site', 'cross-site']]))).status, 403);
+  assert.equal((await call('POST', ...note(HA_A, 'x', [['Origin', 'https://evil.example']]))).status, 403);
+  assert.equal((await call('POST', ...note(HA_OFF, 'x'))).status, 403);
+  await call('PUT', '/ha/coach-memory/memory', [...as(HA_B), MD], 'B only');
+  assert.equal((await call('POST', ...note(HA_A, 'note of A', [['X-Profile-Id', 'whatever']]))).status, 200);
+  const b = store.users.find(u => u.ha === HA_B).id;
+  const a = store.users.find(u => u.ha === HA_A).id;
+  assert.equal(fs.readFileSync(path.join(dir, b, 'MEMORY.md'), 'utf8'), 'B only');
+  assert.match(fs.readFileSync(path.join(dir, a, 'MEMORY.md'), 'utf8'), /note of A/);
+});
+
+test('append: direct access needs the session cookie', async () => {
+  const { call, dir } = await setup({ peer: '192.168.1.20', directAccess: true, now: () => DAY, api: {
+    'GET /api/me': async req => (req.headers.cookie === 'gymsid=s7' ? [200, { user: { id: 'u7' } }] : [401, {}]),
+  } });
+  assert.equal((await call('POST', APPEND, [JSON_T, ['Authorization', 'Bearer x']], '{"text":"x"}')).status, 401);
+  assert.equal((await call('POST', APPEND, [JSON_T, ['Cookie', 'gymsid=s7']], '{"text":"seven"}')).status, 200);
+  assert.match(fs.readFileSync(path.join(dir, 'u7', 'MEMORY.md'), 'utf8'), /: seven\n$/);
+});
+
+test('append: concurrent appends for one profile all land', async () => {
+  const { call, store, dir } = await setup({ now: () => DAY });
+  await call('GET', '/ha/coach-memory', as(HA_A)); // the profile exists before the burst
+  const rs = await Promise.all(Array.from({ length: 12 }, (_, i) => call('POST', ...note(HA_A, `note ${i}`))));
+  assert.deepEqual(rs.map(r => r.status), Array(12).fill(200));
+  const text = fs.readFileSync(path.join(dir, store.users[0].id, 'MEMORY.md'), 'utf8');
+  for (let i = 0; i < 12; i++) assert.ok(text.includes(`- 2026-12-24: note ${i}\n`), `note ${i}`);
+  assert.equal(text.split(SAVED_HEADING).length, 2);
+});
+
+test('PUT memory with a stale base is 409 and keeps the appended note; a current base saves', async () => {
+  const { call, store, dir } = await setup({ now: () => DAY });
+  await call('PUT', '/ha/coach-memory/memory', [...as(HA_A), MD], '- mine');
+  const base = json(await call('GET', '/ha/coach-memory', as(HA_A))).memory_etag;
+  await call('POST', ...note(HA_A, 'from the chat'));
+  const file = path.join(dir, store.users[0].id, 'MEMORY.md');
+  const before = fs.readFileSync(file, 'utf8');
+  const r = await call('PUT', '/ha/coach-memory/memory', [...as(HA_A), JSON_T], JSON.stringify({ text: '- mine, edited', base }));
+  assert.equal(r.status, 409);
+  assert.match(json(r).error, /changed since you opened it/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  const fresh = json(await call('GET', '/ha/coach-memory', as(HA_A))).memory_etag;
+  const ok = await call('PUT', '/ha/coach-memory/memory', [...as(HA_A), JSON_T], JSON.stringify({ text: before + '- more', base: fresh }));
+  assert.equal(ok.status, 200);
+  assert.equal(json(ok).memory_etag, etagOf(before + '- more'));
 });

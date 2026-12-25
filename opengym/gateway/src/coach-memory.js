@@ -11,12 +11,18 @@
 // A profile id is never taken from the request. No identity, or a disabled profile: refused.
 //
 //   GET  /ha/coach-memory          -> { memory, soul, soul_enabled, limits, soul_template }
-//   PUT  /ha/coach-memory/memory   text/markdown body, or JSON { "text": "..." }
+//   PUT  /ha/coach-memory/memory   text/markdown body, or JSON { "text": "...", "base"?: memory_etag }
+//   POST /ha/coach-memory/memory/append  JSON { "text": "..." }: one dated bullet under
+//                                  "## Saved from Coach chats" (a note saved from a Coach answer)
 //   PUT  /ha/coach-memory/soul     the same
 //   PUT  /ha/coach-memory/settings JSON { "soul_enabled": bool }
 //
-// A PUT needs a JSON or text/markdown Content-Type (neither can be sent cross-site without a CORS
-// preflight, which nothing here answers) and is refused when the browser says it is cross-site.
+// A PUT or POST needs a JSON or text/markdown Content-Type (neither can be sent cross-site without
+// a CORS preflight, which nothing here answers) and is refused when the browser says it is cross-site.
+//
+// The gateway is one node process (server.js, no cluster or workers), and every read-modify-write
+// of MEMORY.md below (the append, and a PUT's base check) runs from its read to its rename with no
+// await in between, so two requests for the same profile can never interleave there.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -27,6 +33,8 @@ import { sendJson } from './json.js';
 
 export const COACH_MEMORY_PATH = '/ha/coach-memory';
 export const LIMITS = Object.freeze({ memory: 8000, soul: 4000 });
+export const NOTE_LIMIT = 600;
+export const SAVED_HEADING = '## Saved from Coach chats';
 const FILES = { memory: 'MEMORY.md', soul: 'SOUL.md' };
 // The same characters upstream's ids are made of (base64url), and api/coach/ha-memory.js's.
 const UID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -62,6 +70,11 @@ const ERR = {
   storage: { error: 'Could not save. The add-on could not write to its data folder; check the add-on log.' },
   readFailed: { error: 'Could not read the Coach memory from the add-on\'s data folder; check the add-on log.' },
   aborted: { error: 'The upload was cut off. Try again.' },
+  noteType: { error: 'Send JSON {"text": "..."}.' },
+  noteEmpty: { error: `Write the note to save, 1 to ${NOTE_LIMIT} characters.` },
+  noteLong: { error: `A note can be at most ${NOTE_LIMIT} characters. Shorten it to the one fact worth keeping, then save again.`, limit: NOTE_LIMIT },
+  memoryFull: { error: `Coach memory is full (${LIMITS.memory.toLocaleString('en')} characters), so this note was not saved. Open Coach memory, remove what is no longer true, then save the note again.`, limit: LIMITS.memory },
+  changed: { error: 'Coach memory changed since you opened it, for example a note saved from the Coach chat, so this was not saved. Copy your changes, close and reopen Coach memory, then make them again.' },
 };
 const tooLong = which => ({ error: `${which === 'soul' ? 'The persona' : 'The memory'} is longer than ${LIMITS[which].toLocaleString('en')} characters. Shorten it, then save again.`, limit: LIMITS[which] });
 
@@ -107,6 +120,41 @@ export function profileDir(base, uid) {
 }
 
 export const clean = text => String(text).replace(/\r\n?/g, '\n').replace(CONTROL, '');
+
+/** A short fingerprint of the memory text as GET serves it, so a PUT can say which text it replaces. */
+export const etagOf = text => crypto.createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 16);
+
+/** A note as one markdown bullet's body: blank lines dropped, later lines indented as its continuation. */
+function noteBody(text) {
+  return text.split('\n').map(l => l.replace(/\s+$/, '')).filter(l => l.trim()).join('\n  ');
+}
+
+/**
+ * MEMORY.md with `body` appended as "- YYYY-MM-DD: body" at the end of the "## Saved from Coach
+ * chats" section (made once, at the end of the document, when missing).
+ * -> { text } or { duplicate: true } when the same note is already under that heading.
+ */
+export function appendNote(memory, body, day) {
+  const lines = memory.split('\n');
+  const start = lines.findIndex(l => l.trimEnd() === SAVED_HEADING);
+  if (start === -1) {
+    const lead = memory.replace(/\s+$/, '');
+    return { text: `${lead ? lead + '\n\n' : ''}${SAVED_HEADING}\n\n- ${day}: ${body}\n` };
+  }
+  let end = lines.findIndex((l, i) => i > start && /^#{1,2}\s/.test(l));
+  if (end === -1) end = lines.length;
+  // The section's bullets: "- " starts one, an indented line continues it.
+  const bullets = [];
+  for (const l of lines.slice(start + 1, end)) {
+    if (l.startsWith('- ')) bullets.push(l);
+    else if (l.startsWith('  ') && l.trim() && bullets.length) bullets[bullets.length - 1] += '\n' + l;
+  }
+  const same = bullets.some(b => b.replace(/^- \d{4}-\d{2}-\d{2}: /, '') === body);
+  if (same) return { duplicate: true };
+  const section = lines.slice(0, end).join('\n').replace(/\s+$/, '');
+  const rest = lines.slice(end).join('\n');
+  return { text: `${section}\n- ${day}: ${body}\n${rest ? '\n' + rest : ''}` };
+}
 
 /** A regular file's text ('' when missing); never follows a symlink. */
 function readFile(file, maxBytes) {
@@ -205,7 +253,7 @@ export async function sweepDeleted({ dir, internal, log = console }) {
  * The route handler. `dir`: the documents' base directory (falsy: the feature is off, 404).
  * `internal`: createInternalClient(). `apiUrl`: upstream's api, for the direct-access session.
  */
-export function createCoachMemory({ dir, internal, apiUrl, log = console }) {
+export function createCoachMemory({ dir, internal, apiUrl, log = console, now = () => Date.now() }) {
   // { uid } or { status, body } for a refusal. `via`: 'ingress' or 'direct'.
   async function whoIs(req, via) {
     if (via === 'ingress') {
@@ -228,16 +276,43 @@ export function createCoachMemory({ dir, internal, apiUrl, log = console }) {
     const max = type === 'application/json' ? LIMITS[which] * 6 + 64 : LIMITS[which] * 3;
     const raw = await readBody(req, max, tooLong(which));
     let text = raw;
+    let base = null; // the memory_etag of the text this replaces, when the client sends one
     if (type === 'application/json') {
       let body;
       try { body = JSON.parse(raw || '{}'); } catch { return sendJson(res, 400, ERR.badJson); }
       if (!body || typeof body.text !== 'string') return sendJson(res, 400, ERR.type);
       text = body.text;
+      if (typeof body.base === 'string') base = body.base;
     }
     text = clean(text);
     if (text.length > LIMITS[which]) return sendJson(res, 413, tooLong(which));
+    // From here to the rename: no await (see the top of the file).
+    if (which === 'memory' && typeof base === 'string' && base !== etagOf(readDocs(pdir).memory)) return sendJson(res, 409, ERR.changed);
     writeAtomic(pdir, FILES[which], text);
-    return sendJson(res, 200, { ok: true, [which]: text, length: text.length, limit: LIMITS[which] });
+    return sendJson(res, 200, { ok: true, [which]: text, length: text.length, limit: LIMITS[which], ...(which === 'memory' ? { memory_etag: etagOf(text) } : {}) });
+  }
+
+  async function appendMemory(req, res, pdir) {
+    if (mediaType(req) !== 'application/json') { req.resume(); return sendJson(res, 415, ERR.noteType); }
+    const raw = await readBody(req, NOTE_LIMIT * 6 + 64, ERR.noteLong);
+    let body;
+    try { body = JSON.parse(raw || '{}'); } catch { return sendJson(res, 400, ERR.badJson); }
+    if (!body || typeof body.text !== 'string') return sendJson(res, 400, ERR.noteType);
+    const note = clean(body.text).trim();
+    if (!note) return sendJson(res, 400, ERR.noteEmpty);
+    if (note.length > NOTE_LIMIT) return sendJson(res, 413, ERR.noteLong);
+    // The date is UTC, like every date the gateway writes.
+    const day = new Date(now()).toISOString().slice(0, 10);
+    // From the read to the rename: no await (see the top of the file). The file as it is, not
+    // cut to the limit, so nothing already there is ever dropped.
+    const current = clean(readFile(path.join(pdir, FILES.memory), LIMITS.memory * 3 + 3));
+    const out = appendNote(current, noteBody(note), day);
+    if (out.duplicate) {
+      return sendJson(res, 200, { ok: true, duplicate: true, memory: current, memory_etag: etagOf(current), length: current.length, limit: LIMITS.memory });
+    }
+    if (out.text.length > LIMITS.memory) return sendJson(res, 409, ERR.memoryFull);
+    writeAtomic(pdir, FILES.memory, out.text);
+    return sendJson(res, 200, { ok: true, duplicate: false, memory: out.text, memory_etag: etagOf(out.text), length: out.text.length, limit: LIMITS.memory });
   }
 
   async function putSettings(req, res, pdir) {
@@ -261,7 +336,8 @@ export function createCoachMemory({ dir, internal, apiUrl, log = console }) {
     };
     if (!dir) return refuse(404, ERR.notFound);
     const sub = pathname === COACH_MEMORY_PATH ? '' : pathname.slice(COACH_MEMORY_PATH.length);
-    const known = (sub === '' && req.method === 'GET') || (req.method === 'PUT' && ['/memory', '/soul', '/settings'].includes(sub));
+    const known = (sub === '' && req.method === 'GET') || (req.method === 'PUT' && ['/memory', '/soul', '/settings'].includes(sub))
+      || (req.method === 'POST' && sub === '/memory/append');
     if (!known) return refuse(404, ERR.notFound);
     const site = req.headers['sec-fetch-site'];
     if (req.method !== 'GET' && site && site !== 'same-origin') return refuse(403, ERR.crossSite);
@@ -276,8 +352,10 @@ export function createCoachMemory({ dir, internal, apiUrl, log = console }) {
         return refuse(403, ERR.noIdentity);
       }
       if (req.method === 'GET') {
-        return sendJson(res, 200, { ...readDocs(pdir), limits: LIMITS, soul_template: SOUL_TEMPLATE });
+        const docs = readDocs(pdir);
+        return sendJson(res, 200, { ...docs, memory_etag: etagOf(docs.memory), limits: LIMITS, soul_template: SOUL_TEMPLATE });
       }
+      if (sub === '/memory/append') return await appendMemory(req, res, pdir);
       if (sub === '/settings') return await putSettings(req, res, pdir);
       return await putText(req, res, pdir, sub.slice(1));
     } catch (err) {
