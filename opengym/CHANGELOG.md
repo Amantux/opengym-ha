@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Home Assistant's conversation agents can use new **openGym** tools that act for the person speaking: hear your training summary, log your body weight, and list or switch your gym. They never delete anything and only work where Home Assistant knows who you are (the app or a signed-in browser). See the documentation.
+- A separate **openGym (shared device)** choice lets a voice device nobody is signed in on ask "Who is this for?" and act for that name. Anyone who can talk to the device can then use any profile by name, so it is opt-in; the documentation explains the tradeoff.
+
 ## 0.5.1
 
 - Maintenance release; no user-visible change.
