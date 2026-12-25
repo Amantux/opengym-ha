@@ -413,6 +413,9 @@ ids=$(printf '%s\n' "$PHASE_OUT" | sed -n 's/^E2E_IDS //p')
 EXPECT_A=${ids%% *}
 EXPECT_B=${ids#* }
 if [ -z "$EXPECT_A" ] || [ -z "$EXPECT_B" ]; then die "the default phase produced no profile ids"; fi
+check "coach memory: /data/coach-memory and A's folder are 0700, MEMORY.md 0600, all owned by app" \
+  [ "$(in_addon stat -c '%a %u:%g' /data/coach-memory "/data/coach-memory/$EXPECT_A" "/data/coach-memory/$EXPECT_A/MEMORY.md" | tr '\n' ' ')" = "700 1000:1000 700 1000:1000 600 1000:1000 " ]
+check "coach memory: B has no folder (nothing was written for B)" [ "$(in_addon sh -c "test -e /data/coach-memory/$EXPECT_B && echo yes || echo no")" = no ]
 
 check "the log names the first HA user as the openGym admin" \
   log_has "openGym: HA user Alex Example is the openGym admin (first profile on this instance)"
