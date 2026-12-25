@@ -342,11 +342,28 @@ Assistant connects.
 - **Where your data goes:** to whichever AI that entity uses. openGym shows the address
   `127.0.0.1` when it asks each person for consent, because it only sees the add-on; if the entity
   is a cloud service, the training data goes to that service, at its price.
-- The model gets the Coach's text only: no tools, and no access to your devices.
+- The model gets the Coach's text only: no tools, and no access to your devices. The one
+  exception is the readings you choose yourself (below).
 - openGym's output-length setting has no effect; the AI integration's own limits apply.
 - Turning the option on replaces the Coach's current provider, and turning it off puts that back.
   If you pick another provider in openGym afterwards, it stays. An OpenAI-compatible endpoint of
   your own **with a key** is never replaced (openGym would delete the key); the add-on log says so.
+
+#### Tell the Coach how you slept
+
+The Coach can be given the current readings of entities you pick, such as sleep duration or
+score, resting heart rate, HRV, steps or a readiness score, so it can say "you slept five hours,
+take the lighter day". Open **Settings → Devices & services → openGym → Configure** and pick
+them. Nothing is sent until you do.
+
+- **These readings are sent to whichever AI your AI Task entity uses**, with every Coach request,
+  together with the rest of the Coach's text. If that is a cloud service, so is this.
+- Only the entities you pick are read, and only their value, unit, name and how long ago they
+  changed (at most 20; unavailable ones are left out). Nothing else from Home Assistant is sent.
+- **Only while openGym has exactly one profile.** A Coach request does not say which profile it
+  is for, so with two or more profiles nothing is added, rather than risk one person's sleep data
+  going into someone else's plan. The list belongs to that profile: if a second profile is
+  added, or another profile replaces it, nothing is added until you pick again for that profile.
 
 ## Rest timer in Home Assistant
 

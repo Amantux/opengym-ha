@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The AI Coach on Home Assistant's AI can now see readings you choose, such as sleep, resting heart rate or steps, so it can suggest a lighter day after a short night. Pick the entities under the openGym integration's **Configure**. Off unless you pick some, and only while openGym has a single profile. The readings go to whichever AI your AI Task entity uses.
+
 ## 0.5.1
 
 - Maintenance release; no user-visible change.
