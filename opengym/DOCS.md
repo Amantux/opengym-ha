@@ -425,17 +425,20 @@ Assistant connects.
 
 The Coach can be given the current readings of entities you pick, such as sleep duration or
 score, resting heart rate, HRV, steps or a readiness score, so it can say "you slept five hours,
-take the lighter day". Open **Settings → Devices & services → openGym → Configure** and pick
-them. Nothing is sent until you do.
+take the lighter day". Open **Settings → Devices & services → openGym → Configure → Home
+Assistant readings for the AI Coach**, choose a profile, and pick its entities. Nothing is sent
+until you do.
 
-- **These readings are sent to whichever AI your AI Task entity uses**, with every Coach request,
-  together with the rest of the Coach's text. If that is a cloud service, so is this.
+- **Each profile has its own list.** A Coach request carries the readings picked for the profile
+  that asked, and never another profile's: your partner's plan does not get your sleep data. A
+  profile with no list gets none. If the add-on cannot tell whose request it is (an add-on older
+  than the integration, for example), nothing is added.
+- **These readings are sent to whichever AI your AI Task entity uses**, with every Coach request
+  of that profile, together with the rest of the Coach's text. If that is a cloud service, so is
+  this.
 - Only the entities you pick are read, and only their value, unit, name and how long ago they
   changed (at most 20; unavailable ones are left out). Nothing else from Home Assistant is sent.
-- **Only while openGym has exactly one profile.** A Coach request does not say which profile it
-  is for, so with two or more profiles nothing is added, rather than risk one person's sleep data
-  going into someone else's plan. The list belongs to that profile: if a second profile is
-  added, or another profile replaces it, nothing is added until you pick again for that profile.
+- A disabled or deleted profile gets nothing, whatever its list says.
 
 ## Rest timer in Home Assistant
 
