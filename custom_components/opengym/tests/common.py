@@ -27,6 +27,9 @@ TOKEN = "integration-token-123"
 ADDON_SLUG = "local_opengym"
 BASE = f"http://{HOST}:{PORT}"
 SUMMARY_URL = f"{BASE}/ha/v1/summary"
+# Matches any query: the mocker only requires the matcher's own query keys.
+# Without a mock of its own a test gets an empty calendar (conftest.py).
+CALENDAR_URL = f"{BASE}/ha/v1/calendar"
 
 
 def bodyweight_url(profile_id: str) -> str:

@@ -154,10 +154,37 @@ Each openGym profile becomes a device with these sensors, refreshed every minute
 | Sensor | Shows |
 | --- | --- |
 | Body weight | The latest weigh-in, in the profile's unit. Kept as long-term statistics, so it graphs like any other Home Assistant sensor. |
-| Last workout | When the latest workout ended. |
+| Last workout | When the latest workout ended. Its `records` attribute lists the personal records set in it. |
 | Workouts this week | Workouts since the start of this week. |
 | Workouts last 7 days | Workouts in the last 7 days. |
 | Today's routine | The routine planned for today, or `Rest day`. |
+
+Each profile also gets a **Workout in progress** binary sensor. It is on while that person has a
+workout open in openGym, and its `started_at` attribute says when the workout started. It shows
+only that, the same as openGym's own admin list shows: never the routine, the exercise or the
+sets. openGym counts a workout as in progress while the workout screen is open and checking in
+(every 20 seconds). Home Assistant keeps a request open at the add-on, so the sensor turns on
+within a few seconds of the workout starting. It turns off when openGym considers the workout
+over: within a few seconds when the workout is finished or closed, otherwise when openGym's own
+timeout runs out, about a minute after the app stops checking in (sooner when the page is merely
+hidden). With an older add-on the sensor still works, from the regular once-a-minute update.
+
+The sensor and its `started_at` are visible to anyone who can see entities in Home Assistant, like
+every openGym sensor. In openGym itself, who is training now is shown to admins only: if that
+matters in your household, keep it in mind before putting the sensor on a shared dashboard.
+
+```yaml
+automation:
+  - alias: "Gym lights on when a workout starts"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.alex_workout_in_progress
+        to: "on"
+    actions:
+      - action: light.turn_on
+        target:
+          entity_id: light.garage_gym
+```
 
 A new household member's device appears on its own once they have opened openGym.
 
@@ -247,6 +274,65 @@ Home Assistant has seen no earlier workout for a profile, the workout must have 
 24 hours (without an end time: be dated today or yesterday), so history imported from another
 app is not announced.
 
+**`opengym_personal_record`** fires together with `opengym_workout_completed` when openGym marked
+personal records in that workout (the trophy the app shows when you finish). Its data:
+`profile_id`, `profile_name`, `date`, `routine_name` and `records`, a list with one entry per
+exercise: `exercise_id`, `name`, `weight` and `reps` (the heaviest working set, or null when the
+exercise has none with a weight) and `unit` (the profile's, `kg` or `lb`).
+
+```yaml
+automation:
+  - alias: "Celebrate a personal record"
+    triggers:
+      - trigger: event
+        event_type: opengym_personal_record
+    actions:
+      - action: notify.mobile_app_my_phone
+        data:
+          title: "New record!"
+          message: >-
+            {{ trigger.event.data.profile_name }}:
+            {% for r in trigger.event.data.records -%}
+              {{ r.name }}{% if r.weight is not none %} {{ r.weight }} {{ r.unit }} × {{ r.reps }}{% endif %}{{ ', ' if not loop.last }}
+            {%- endfor %}
+```
+
+### Calendar
+
+Each profile also gets a calendar, **`<name>` Training** (for example
+`calendar.alex_training`), shown in Home Assistant's Calendar panel and usable in dashboards and
+by assistants:
+
+- **Planned sessions** are all-day events named after the routine, with its exercises in the
+  description. They follow openGym's own schedule, the same rules as its reminders and its
+  calendar feed: your weekly plan, days you changed by hand, rest days, and a coach week or
+  rotation's next session. They cover the same days as openGym's feed, the past week and the
+  next eight weeks; a rotation's floating session shows on today only, since it has no fixed day
+  after that.
+- **Finished workouts** are private unless you share them. Everyone with a Home Assistant
+  account can see every profile's calendar, so your workouts appear on yours only when you
+  turned on openGym's own calendar feed with finished workouts included (in openGym, Settings →
+  Integrations → Calendar feed). Then, as in that feed, the workouts of the last 90 days are timed
+  events, "✓ Push A", with the number of sets and the exercises, and a past day you trained shows
+  the workout instead of the plan. Turning the feed off, or leaving finished workouts out of it,
+  removes them from Home Assistant too (the calendar's state within about a minute), and a past
+  day shows its plan again. Turning them on shows in the calendar view at once and in its state
+  after the next change to that profile, or the next day.
+
+The calendar is on during today's planned session (and while a finished workout's time runs).
+Ask an assistant "what am I training
+tomorrow?", or list the week in an automation:
+
+```yaml
+action: calendar.get_events
+target:
+  entity_id: calendar.alex_training
+data:
+  duration:
+    days: 7
+response_variable: week
+```
+
 ### Example: log weight from a smart scale
 
 ```yaml
@@ -325,6 +411,49 @@ Coach is set up, unless you switched the AI Coach off in **Settings → Modules*
   update it might only open the chat, or not show: openGym's own Coach button and menu entry are
   always there.
 
+### Coach memory and persona
+
+Each person can give the Coach longer notes to keep, and, if they want, a persona to coach them by.
+In the Coach chat, tap the **Coach memory** button in the header (beside ⋯):
+
+- **Memory** (`MEMORY.md`, up to 8,000 characters): what the Coach should always know about you.
+  For example "left shoulder impingement since 2024; no overhead pressing above 40 kg", "I travel
+  every other week, hotel gym only", or "that deload felt too easy". Markdown is fine. This is
+  separate from openGym's own Coach profile and its "Remember this" notes, which stay as they are
+  (and are still limited to 600 characters); the add-on does not copy those into the memory.
+- **Persona** (`SOUL.md`, up to 4,000 characters): how the Coach should coach you: tone,
+  priorities, how hard to push, what never to suggest. It is used only while **Use a persona
+  (SOUL.md)** is on; it is off at first, and turning it off keeps the text. The first time you turn
+  it on with nothing written, a short starter persona is filled in to edit before you save.
+
+To keep something the Coach said, tap **Save to memory** under that answer. A small editor opens
+with the answer (or the part of it you selected), at most 600 characters: cut it down to the one
+fact worth keeping, then **Save**. It is added to Memory as a dated line under **Saved from Coach
+chats** (the date is UTC), and the same note is not added twice. When Memory has no room left
+(8,000 characters), nothing is changed: open **Coach memory**, remove what is no longer true, and
+save the note again. Like the rest of Memory, a saved note is sent to the AI provider with later
+Coach requests.
+
+openGym's own rules come first: the persona is followed only where it does not conflict with them,
+and whatever it says, every Coach answer is still checked by openGym before you can apply it (an
+unknown exercise, an impossible plan or a change openGym does not allow is still refused).
+
+**Privacy.** Both documents are sent, with every Coach request of that profile, to whichever AI
+provider the Coach uses (Anthropic, OpenAI, Gemini, a compatible endpoint, or Home Assistant's AI
+and the AI Task entity it uses), together with the training data the Coach already gets. Write
+nothing there you would not send to that provider. Through openGym, only the person signed in to a
+profile can read or change its documents: other profiles and the openGym admin cannot. Anyone with
+access to the add-on's files can read them (a Home Assistant administrator who opens a backup, or
+someone with access to the host), as with the rest of your training data. They are included in
+Home Assistant backups of the add-on. Deleting a profile in openGym deletes its documents too, within an hour.
+Withdrawing the Coach's data-sharing agreement or using the Coach's own "forget" does not: to remove
+them, empty both tabs and save.
+
+The editor works from the Home Assistant sidebar and, with direct access (`external_url`), once you
+are signed in to openGym. It is not in the openGym phone apps. Like the Coach button it is added
+by the add-on, in English, and after an openGym update it might not show until the add-on catches
+up; your documents are kept.
+
 ### Use Home Assistant's AI
 
 Turn on **AI Coach uses Home Assistant** (`coach_uses_home_assistant`) and restart the add-on. The
@@ -339,14 +468,55 @@ Assistant connects.
 
 - The Coach uses your **preferred** AI Task entity. To use another, pick it as the model in the
   Coach settings.
-- **Where your data goes:** to whichever AI that entity uses. openGym shows the address
-  `127.0.0.1` when it asks each person for consent, because it only sees the add-on; if the entity
-  is a cloud service, the training data goes to that service, at its price.
-- The model gets the Coach's text only: no tools, and no access to your devices.
+- **Where your data goes:** to whichever AI that entity uses; if it is a cloud service, the
+  training data goes to that service, at its price. openGym itself does not ask about this path
+  (it only sees the add-on, at `127.0.0.1`, and treats that as local), so **the add-on asks
+  instead**: the first time a person opens the Coach, from the Home Assistant sidebar or (with
+  direct access) on openGym's own address, a sheet says what is sent and names the AI Task entity
+  and the integration behind it, with **Agree** and **Not now**. Until that profile agrees, **none
+  of its Coach requests leave openGym**, automatic reviews included: the Coach says its AI "is
+  having an outage", and a scheduled review is tried again every 15 minutes (refused at once,
+  nothing sent) so it runs soon after the person agrees. **After updating to this version every
+  person has to open the Coach once and agree**; the add-on log says how many have, and names
+  the profile id of a request it held back (at most once an hour per profile). Each request is
+  pinned to the exact entity agreed to: if Home Assistant switches to another entity or
+  integration, nothing runs on it until each person agrees again, and a yes to one entity is kept
+  when someone also agrees to another. The **Home Assistant AI** button at the top of the Coach
+  screen opens the sheet again, to see where the data goes or to **Withdraw consent**, which
+  stops sending at once, including the add-on's own retries of an answer in progress.
+  **Test the Coach** needs nobody's agreement: it sends a fixed sentence and no one's data.
+- **Answers are checked by the add-on.** Home Assistant's AI is not told the exact answer format
+  the Coach needs, so the add-on checks each answer and, when it is the wrong shape, asks Home
+  Assistant up to twice more before passing it on. A Coach request can therefore take a little
+  longer, and count as up to three AI tasks.
+- **When Home Assistant is away** (restarting, the integration not loaded, no AI Task entity),
+  the Coach says the AI is "having an outage" and an automatic review is tried again 15 minutes
+  later, instead of being skipped until the next one.
+- The model gets the Coach's text only: no tools, and no access to your devices. The one
+  exception is the readings you choose yourself (below).
 - openGym's output-length setting has no effect; the AI integration's own limits apply.
 - Turning the option on replaces the Coach's current provider, and turning it off puts that back.
   If you pick another provider in openGym afterwards, it stays. An OpenAI-compatible endpoint of
   your own **with a key** is never replaced (openGym would delete the key); the add-on log says so.
+
+#### Tell the Coach how you slept
+
+The Coach can be given the current readings of entities you pick, such as sleep duration or
+score, resting heart rate, HRV, steps or a readiness score, so it can say "you slept five hours,
+take the lighter day". Open **Settings → Devices & services → openGym → Configure → Home
+Assistant readings for the AI Coach**, choose a profile, and pick its entities. Nothing is sent
+until you do.
+
+- **Each profile has its own list.** A Coach request carries the readings picked for the profile
+  that asked, and never another profile's: your partner's plan does not get your sleep data. A
+  profile with no list gets none. If the add-on cannot tell whose request it is (an add-on older
+  than the integration, for example), nothing is added.
+- **These readings are sent to whichever AI your AI Task entity uses**, with every Coach request
+  of that profile, together with the rest of the Coach's text. If that is a cloud service, so is
+  this.
+- Only the entities you pick are read, and only their value, unit, name and how long ago they
+  changed (at most 20; unavailable ones are left out). Nothing else from Home Assistant is sent.
+- A disabled or deleted profile gets nothing, whatever its list says.
 
 ## Rest timer in Home Assistant
 
@@ -366,6 +536,114 @@ actions:
     data:
       message: Rest's over. Next set!
 ```
+
+## Ask Home Assistant's assistant about your training
+
+The integration gives Home Assistant's conversation agents openGym tools of their own. Nothing to
+turn on in the add-on: in your conversation agent's settings (for example **Settings → Voice
+assistants → your assistant → conversation agent**), under the tools or "control Home
+Assistant" choice, select **openGym**. The tools then act for **the person speaking**:
+
+- get my training summary: today's routine or rest day, the last workout, workouts this week and
+  in the last 7 days, the latest body weight;
+- log my body weight (kg or lb, today or a date you say);
+- list my gyms and switch my active gym.
+
+Nothing else: they cannot delete or change routines, and there is no way to ask them about
+someone else. Home Assistant tells openGym which signed-in user is speaking, and the tools use
+that user's own openGym profile (the one made the first time they opened openGym from the
+sidebar). So they **only work where Home Assistant knows who is speaking**: the Home Assistant app
+or a browser signed in as that person. A shared voice satellite or speaker has nobody signed in,
+and there the tools refuse ("openGym cannot tell who is speaking") and do nothing. A person who
+has never opened openGym, or whose profile is turned off, is told so and nothing happens.
+Everything the tools return is sent to whichever AI provider the agent uses.
+
+### Shared voice devices: openGym (shared device)
+
+A second, separate choice, **openGym (shared device)**, is for a voice device nobody is signed in
+on, such as a voice satellite in the kitchen. Someone signed in still only ever reaches their own
+profile through it, whatever name, PIN or device is involved.
+
+**Out of the box it does nothing.** A spoken name is not proof of identity, so the owner decides,
+under **Settings → Devices & services → openGym → Configure → Shared voice devices**, who a shared
+device may act for. Until something is set there, every request from a shared device is refused
+with a message saying where to set it. There are three settings; use the strongest one that fits:
+
+- **Tie a voice device to one person.** That device then always acts for that profile: it does
+  not ask who it is, ignores any name it hears and asks no PIN. Best for a device in someone's own
+  room. It protects against someone *naming* another person; it does not protect against someone
+  else walking up to that device, who then acts as its person. Only Home Assistant voice devices
+  (assist satellites) can be tied, because only they tell openGym which device is speaking.
+- **Choose who can be named.** On a device that is not tied, the tools act only for the
+  profiles picked here, and the assistant is only ever told the names that were picked, never
+  anyone else's (nor whether anyone else is training). **Anyone who can speak to the device can
+  read the summary of, log weigh-ins and switch gyms for, any picked profile, by saying its name
+  or, as below, without saying it.** Pick only people who are fine with that, or give them a
+  PIN.
+- **A PIN (4 to 8 digits) for a picked profile.** The assistant then asks for it, and the tools
+  act for that person only with the right PIN, on every request, reads included. After 5 wrong
+  PINs for a person (from any device), no PIN is accepted for them for 10 minutes. The assistant
+  is told never to say a PIN back. **A PIN is a convenience, not a strong secret:** said aloud, it
+  can be overheard by anyone in the room; it passes through whichever AI provider the agent uses
+  and the conversation history; Home Assistant writes it to its log if you turn on debug logging
+  for conversations; and it is stored in Home Assistant's configuration (openGym leaves it out of
+  its diagnostics and never logs it). **A PIN once said stays in the assistant's conversation for
+  about 5 minutes after the last thing said to that device** (Home Assistant keeps a voice
+  device's conversation until it has been idle for 5 minutes, `CONVERSATION_TIMEOUT` in Home
+  Assistant 2026.10), so the assistant can pass it again for someone who speaks to the same
+  device right after, without them saying it. Where that matters, tie the device to the person,
+  or use the per-person **openGym** choice above: both are the stronger option.
+
+**How a device that is not tied decides who it is for**, in this order, among the picked
+profiles only:
+
+1. **A name you say** ("log 80 kg for Alex"): the profile with exactly that name (capital letters
+   aside). It always wins over the rest. A name that matches none of the picked profiles, or more
+   than one, changes nothing and the assistant asks again.
+2. **Whoever is working out right now**, if you said no name and exactly one picked person is
+   training at that moment (openGym is asked when you speak, not from the minute-old sensor). If
+   two or more picked people are training, it does not guess: the assistant asks which of them
+   ("Alex or Sam?").
+3. **The only picked person**, if exactly one profile is picked.
+4. Otherwise the assistant asks "Who is this for?".
+
+**Steps 2 and 3 only answer questions on their own.** A change they would decide (logging a
+weigh-in, switching the gym) is not made on the first try: the assistant is told whom it would
+be for ("This would log 80.2 kg for Alex, who is working out") and asks you to confirm, and it
+is saved once the request names that person. A name you say, a tied device or a signed-in person
+saves at once.
+
+The assistant says back whom it acted for ("Logged 80.2 kg for Alex"). If
+openGym cannot tell who is training (an older add-on, or it does not answer in time), that step
+is skipped; the request is never refused for it. **Context only stands in for the name, never for
+a PIN:** if the person it lands on has a PIN, the assistant asks for that person's PIN first.
+
+Changes apply at once, without restarting anything. Nothing on a shared device can delete
+anything, whatever is set.
+
+**VoIP phones.** A phone connected through Home Assistant's Voice over IP integration speaks as
+Home Assistant's built-in "Voice over IP" account, not as a person. On the shared-device choice
+that account counts as nobody signed in, so the phone follows the rules above like any other
+voice device: tie it to one person, or use the picked names and PINs. It never stands for a
+profile of its own. On **openGym** (per person) a phone is refused with "you have no openGym
+profile".
+
+**Known limit: other Home Assistant service accounts.** Home Assistant Cloud (the path Alexa and
+Google Assistant use) and other built-in accounts act as an account, not as a person, and not
+from a voice device. Such a request is refused and nothing happens, even when names are picked
+above: on the shared-device choice with "this request came from a Home Assistant service
+account", on **openGym** with "you have no openGym profile".
+
+### Which one: these tools or Assistant access
+
+| | openGym tools (above) | [Assistant access](#home-assistants-own-assistant) |
+|---|---|---|
+| Acts for | the person speaking; on a shared device, the person it is tied to, or a name you allowed (optionally with a PIN) | one fixed profile, whoever speaks |
+| Can do | read the summary, log a weigh-in, list and switch gyms | upstream's fuller set: routines, plans, workouts, body weight, exercises, and **deleting routines** |
+| Deletes anything | no | yes, routines |
+| Needs | the openGym integration only | the add-on option and Home Assistant's Model Context Protocol integration (2026.12+) |
+
+Both can be given to the same agent; they are independent.
 
 ## MCP (AI assistants)
 
@@ -434,6 +712,8 @@ include:
   (sign-in times), the AI Coach settings, and photos and videos of your own exercises
   (`uploads/`, usually the largest part).
 - `/data/gateway`: the token the Home Assistant integration uses, and, with `assistant_access`, the assistant's token; with `coach_uses_home_assistant`, the Coach's key.
+- `/data/coach-memory`: each profile's Coach memory and persona (`MEMORY.md`, `SOUL.md`) and
+  whether the persona is on.
 
 Backups are taken while openGym keeps running. A backup holds everyone's training data and
 sign-in history, so keep it somewhere you trust. Each person can also export their own data from
@@ -460,7 +740,7 @@ openGym: **Settings → Data & backup**.
 ## Licence
 
 - openGym is free software by Duarte Santos, licensed under the AGPL-3.0. Its source is at
-  <https://github.com/DuarteSantos8/openGym>. This add-on (its packaging, the small patch it
+  <https://github.com/DuarteSantos8/openGym>. This add-on (its packaging, the small patches it
   applies to openGym, the sign-in gateway and the Home Assistant integration) is AGPL-3.0 as
   well: <https://github.com/Amantux/opengym-ha>.
 - The exercise photos and animations are **not** covered by the AGPL. They are licensed to

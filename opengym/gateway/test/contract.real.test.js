@@ -11,9 +11,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { callApi } from '../src/api.js';
+import { createAiConsent } from '../src/ai-consent.js';
 import { createAssistant } from '../src/assistant.js';
 import { createCoach } from '../src/coach.js';
 import { createLlmBridge } from '../src/llm.js';
@@ -159,15 +161,17 @@ test('real api: the assistant token is made, kept, re-made after a sign-out, and
 });
 
 // Upstream's own Coach, pointed at the bridge by coach.js, with a stand-in for Home Assistant.
-test('real api: the Coach is set up, "Test the Coach" is answered through the bridge, and off undoes it', { skip: !REAL && 'REAL_API_DIR not set' }, async t => {
+test('real api: the Coach is set up, "Test the Coach" is answered through the bridge, each job names its own profile, and off undoes it', { skip: !REAL && 'REAL_API_DIR not set' }, async t => {
   const socketPath = path.join(tmpDir('gw-real-sock-'), 'internal.sock');
-  const api = spawnApi(tmpDir('gw-real-data-'), socketPath);
+  const dataDir = tmpDir('gw-real-data-');
+  const api = spawnApi(dataDir, socketPath);
   t.after(() => api.child.kill('SIGTERM'));
   const apiUrl = `http://127.0.0.1:${await api.port}`;
   const internal = createInternalClient({ socketPath });
   const stateDir = tmpDir('gw-real-state-');
   let coach;
-  const llm = createLlmBridge({ enabled: true, key: () => coach.key(), holdMs: 200 });
+  const consent = createAiConsent({ stateDir: tmpDir('gw-real-consent-') });
+  const llm = createLlmBridge({ enabled: true, key: () => coach.key(), holdMs: 200, profileFor: h => internal.coachProfile(h), consent });
   const gw = await startGateway({ llm });
   const make = enabled => createCoach({ enabled, stateDir, internal, apiUrl, baseUrl: `${gw.url}/ha/llm`, log: quietLog() });
 
@@ -177,7 +181,7 @@ test('real api: the Coach is set up, "Test the Coach" is answered through the br
   const post = (p, body) => request(gw.url, { method: 'POST', path: p, headers, body: JSON.stringify(body) });
   const fakeHa = (async () => {
     while (!stop) {
-      const { request: job } = json(await post('/ha/v1/llm/poll', { entities: ['ai_task.stub'] }));
+      const { request: job } = json(await post('/ha/v1/llm/poll', { entities: ['ai_task.stub'], backends: [{ entity_id: 'ai_task.stub', platform: 'stub', label: 'Stub (Stub)' }], preferred: 'ai_task.stub' }));
       if (!job) continue;
       asked.push(job);
       await post('/ha/v1/llm/result', { id: job.id, text: '```json\n{"coach_contract":1,"ok":true}\n```' });
@@ -196,7 +200,41 @@ test('real api: the Coach is set up, "Test the Coach" is answered through the br
   const tested = await admin('POST', '/api/admin/coach/test', {});
   assert.equal(tested.ok, true, tested.error);
   assert.equal(asked.length, 1);
-  assert.equal(asked[0].model, null);
+  assert.deepEqual([asked[0].model, asked[0].platform], ['ai_task.stub', 'stub'], 'named, not "the preferred one"');
+  assert.equal(asked[0].profile, null, 'a test run is nobody\'s');
+
+  // A real job of each of two profiles, through upstream's job runner and compatible adapter: the
+  // bridge names the profile each one is for, from upstream's payload alone.
+  const { user: other } = await internal.haSession('ha-user-two', 'Sam');
+  for (const u of [user, other]) {
+    fs.writeFileSync(path.join(dataDir, `state-${u.id}.json`), JSON.stringify({ coach: { consent: { agreedAt: new Date().toISOString() } } }));
+  }
+  // Without a yes nothing of a profile's goes to Home Assistant: upstream's job fails, unsent.
+  {
+    const at = asked.length;
+    const r = await callApi(apiUrl, 'POST', '/api/coach/ask', { token: await internal.session(other.id), body: { text: 'Before agreeing' } });
+    assert.equal(r.status, 202, JSON.stringify(r.json));
+    const running = async () => (await callApi(apiUrl, 'GET', '/api/coach/status', { token: await internal.session(other.id) })).json?.job;
+    for (let i = 0; i < 400 && await running(); i++) await new Promise(res => setTimeout(res, 50));
+    assert.equal(asked.length, at, 'not handed to Home Assistant');
+    // A passing failure for upstream (not counted as a scheduled round's review).
+    const last = (await callApi(apiUrl, 'GET', '/api/coach/status', { token: await internal.session(other.id) })).json;
+    assert.ok(!JSON.stringify(last).includes('"errorClass":"provider"'), JSON.stringify(last).slice(0, 300));
+  }
+  for (const u of [user, other]) assert.equal(consent.agree(u.id, 'ai_task.stub|stub'), 'ok');
+  for (const u of [other, user]) {
+    const at = asked.length;
+    const r = await callApi(apiUrl, 'POST', '/api/coach/ask', { token: await internal.session(u.id), body: { text: 'How should I train today?' } });
+    assert.equal(r.status, 202, JSON.stringify(r.json));
+    for (let i = 0; i < 200 && asked.length === at; i++) await new Promise(res => setTimeout(res, 50));
+    // The job finishes (failed: the stand-in answers a test run's shape, so upstream also sends its
+    // one repair round), and every request it made named this profile.
+    const running = async () => (await callApi(apiUrl, 'GET', '/api/coach/status', { token: await internal.session(u.id) })).json?.job;
+    for (let i = 0; i < 200 && await running(); i++) await new Promise(res => setTimeout(res, 50));
+    const mine = asked.slice(at);
+    assert.ok(mine.length >= 1, `a request for ${u.name}`);
+    assert.deepEqual(mine.map(j => j.profile), mine.map(() => u.id));
+  }
 
   coach = make(false);
   await coach.reconcile();

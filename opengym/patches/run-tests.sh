@@ -1,7 +1,8 @@
 #!/bin/sh
-# Checks 0001-ha-internal-listener.patch against an upstream openGym checkout, the way the add-on
-# build uses it: the patch must apply to api/server.js with no fuzz, upstream's own api suite must
-# show no failure the patch caused, and our tests (test/*.test.mjs) must pass. Everything runs
+# Checks every patch in this folder (*.patch, in name order: 0001-ha-internal-listener,
+# 0002-ha-coach-memory) against an upstream openGym checkout, the way the add-on build uses them:
+# each must apply to api/ with no fuzz on top of the ones before it, upstream's own api suite must
+# show no failure the patches caused, and our tests (test/*.test.mjs) must pass. Everything runs
 # inside node:22-alpine, the base of upstream's api image and the image upstream's own CI uses.
 #
 #   usage: run-tests.sh <path-to-upstream-checkout>    (a clone of openGym at the pinned tag)
@@ -10,7 +11,6 @@
 set -eu
 
 IMAGE=node:22-alpine
-PATCH=0001-ha-internal-listener.patch
 
 if [ "${1:-}" = --in-container ]; then
   # GNU patch: alpine's busybox has no patch applet at all, and --fuzz=0 is the point here.
@@ -31,12 +31,26 @@ if [ "${1:-}" = --in-container ]; then
   cd "$work/api"
 
   # -N: a patch that looks already applied (or reversed) is refused, never silently reversed.
-  apply() { patch -p1 --fuzz=0 -N --no-backup-if-mismatch -d "$work/api" -i "/patches/$PATCH" "$@" </dev/null; }
-  echo "== $PATCH: dry run, then apply (patch -p1 --fuzz=0)"
-  if ! apply --dry-run; then
-    echo "FAIL: $PATCH does not apply cleanly to this checkout's api/server.js" >&2
-    exit 1
-  fi
+  # The same glob as the Dockerfile's loop, so the order is the build's.
+  patch_one() { f=$1; shift; patch -p1 --fuzz=0 -N --no-backup-if-mismatch -d "$work/api" -i "$f" "$@" </dev/null; }
+  set -- /patches/*.patch
+  [ -f "$1" ] || { echo "FAIL: no patches found" >&2; exit 1; }
+  PATCHES="$*"
+  # All of them, in order (each dry-run on top of the ones already applied).
+  apply() {
+    for p in $PATCHES; do
+      echo "== ${p##*/}: dry run, then apply (patch -p1 --fuzz=0)"
+      if ! patch_one "$p" --dry-run; then
+        echo "FAIL: ${p##*/} does not apply cleanly to this checkout's api/" >&2
+        exit 1
+      fi
+      patch_one "$p"
+    done
+  }
+  # Every one of them reversed, last first.
+  unapply() {
+    for p in $(printf '%s\n' $PATCHES | sort -r); do patch_one "$p" -R; done
+  }
   apply
 
   # The same install as upstream's CI job (test:api in .gitlab-ci.yml): no Agent SDK.
@@ -55,7 +69,7 @@ if [ "${1:-}" = --in-container ]; then
     # weeks after it shipped ten tests fail on an untouched checkout. So a failure is compared with
     # the same suite on the same tree unpatched, and the patch passes only if it adds none.
     echo "== upstream api suite failed; running it again on the unpatched tree to compare"
-    apply -R
+    unapply
     npm test >"$work/pristine.tap" 2>&1 || true
     apply
     failed "$work/patched.tap" >"$work/patched.failed"
@@ -76,8 +90,9 @@ if [ "${1:-}" = --in-container ]; then
   fi
 
   echo "== opengym-ha patch tests"
-  OPENGYM_API_DIR="$work/api" node --test /patches/test/*.test.mjs
-  echo "== done: the patch applies, adds no upstream failure, and its own tests pass"
+  # OPENGYM_PRISTINE_API_DIR: upstream's untouched api, for the byte-identical checks.
+  OPENGYM_API_DIR="$work/api" OPENGYM_PRISTINE_API_DIR=/upstream/api node --test /patches/test/*.test.mjs
+  echo "== done: every patch applies, they add no upstream failure, and their own tests pass"
   exit 0
 fi
 

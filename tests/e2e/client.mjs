@@ -316,6 +316,19 @@ async function phaseDefault() {
   const asB = await getBytes(INGRESS + B.prefix + mediaPath);
   check('another HA user cannot fetch it (media is per profile)', asB.status === 404, `${asB.status}`);
 
+  // --- the Coach's memory (contract §6.6) ---------------------------------------------------
+  const MEMO = '- left shoulder impingement since 2024\n- hotel gym every other week';
+  const memPut = await viaIngress(A, 'PUT', '/ha/coach-memory/memory', { headers: [['Sec-Fetch-Site', 'same-origin']], body: { text: MEMO } });
+  check('coach memory: HA user A saves MEMORY.md through ingress', memPut.status === 200 && memPut.json?.memory === MEMO, `${memPut.status} ${memPut.text}`);
+  const memA = await viaIngress(A, 'GET', '/ha/coach-memory');
+  check('coach memory: A reads it back, persona off', memA.status === 200 && memA.json?.memory === MEMO && memA.json?.soul_enabled === false && memA.json?.limits?.memory === 8000, `${memA.status} ${memA.text.slice(0, 200)}`);
+  const memB = await viaIngress(B, 'GET', '/ha/coach-memory');
+  check("coach memory: HA user B gets B's own (empty), never A's", memB.status === 200 && memB.json?.memory === '', `${memB.status} ${memB.text.slice(0, 200)}`);
+  const memDirect = await request('GET', `${ADDON}/ha/coach-memory`, { headers: [['X-Remote-User-Id', A.haId]] });
+  check('coach memory: not from another container while direct access is off (403)', memDirect.status === 403 && memDirect.json?.error === DIRECT_OFF, `${memDirect.status} ${memDirect.text}`);
+  const memPage = await viaIngress(A, 'GET', '/');
+  check('the page loads ha-coach-memory.js', /<script src="\.\/ha-coach-memory\.js\?v=[^"]+"><\/script>/.test(memPage.text), memPage.text.slice(0, 400));
+
   sweepIngressFraming();
   // For run.sh: the profile ids the later phases must find again.
   console.log(`E2E_IDS ${aId || ''} ${bId || ''}`);
@@ -327,6 +340,8 @@ async function phaseRestart() {
   const meB = await viaIngress(B, 'GET', '/api/me');
   check('after restart: HA user A signs in to the same profile', meA.status === 200 && meA.json?.user?.id === EXPECT_A, meA.text);
   check('after restart: HA user B signs in to the same profile', meB.status === 200 && meB.json?.user?.id === EXPECT_B, meB.text);
+  const mem = await viaIngress(A, 'GET', '/ha/coach-memory');
+  check("after restart: A's Coach memory is kept", mem.status === 200 && /left shoulder impingement/.test(mem.json?.memory || ''), `${mem.status} ${mem.text.slice(0, 200)}`);
   const profiles = await integration('GET', '/ha/v1/profiles');
   const ids = (profiles.json?.profiles || []).map(p => p.id).sort();
   check('after restart: the integration token from before still works and lists the same profiles', profiles.status === 200

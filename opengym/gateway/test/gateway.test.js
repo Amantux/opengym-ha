@@ -389,7 +389,7 @@ test('/ha/v1: Bearer required (missing / wrong -> 401), correct -> 200; health n
   }
   const ok = await request(gw.url, { path: '/ha/v1/profiles', headers: [['Authorization', `Bearer ${TOKEN}`]] });
   assert.equal(ok.status, 200);
-  assert.deepEqual(json(ok), { profiles: [{ id: 'u1', name: 'Alex', admin: true }] }, 'disabled profiles left out');
+  assert.deepEqual(json(ok), { profiles: [{ id: 'u1', name: 'Alex', admin: true, ha_user_id: 'x' }] }, 'disabled profiles left out');
   assert.equal((await request(gw.url, { path: '/ha/v1/nope', headers: [['Authorization', `Bearer ${TOKEN}`]] })).status, 404);
   const h = await request(gw.url, { path: '/ha/v1/health' });
   assert.equal(h.status, 200);

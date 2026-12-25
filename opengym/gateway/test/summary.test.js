@@ -38,9 +38,9 @@ test('summary from fixtures: time zones, week start, today via upstream effectiv
 
   // Alex: reminder zone Pacific/Auckland -> Friday 2026-10-23, Monday-first week.
   assert.deepEqual(a, {
-    id: 'alex', name: 'Alex', admin: true, unit: 'kg',
+    id: 'alex', name: 'Alex', admin: true, training: { active: false, started_at: null }, unit: 'kg',
     body_weight: { value: 80.2, unit: 'kg', date: '2026-10-21', measured_at: '2026-10-20T17:30:00.000Z' },
-    last_workout: { id: 'w6', date: '2026-10-21', started_at: '2026-10-21T05:00:00.000Z', ended_at: '2026-10-21T05:52:00.000Z', routine_name: 'Push A', duration_min: 52 },
+    last_workout: { id: 'w6', date: '2026-10-21', started_at: '2026-10-21T05:00:00.000Z', ended_at: '2026-10-21T05:52:00.000Z', routine_name: 'Push A', duration_min: 52, records: [] },
     workouts_this_week: 3,   // Mon 19, Wed 21 (x2); Sunday 18 belongs to the week before
     workouts_7d: 5,          // 17..23: w2 w3 w4 w5 w6
     today: { date: '2026-10-23', routine_id: 'r2', routine_name: 'Pull B', rest_day: false },  // Friday plan
@@ -60,7 +60,7 @@ test('summary from fixtures: time zones, week start, today via upstream effectiv
 
   // No state file at all.
   assert.deepEqual(f, {
-    id: 'fresh', name: 'Fresh', admin: false, unit: 'kg', body_weight: null, last_workout: null,
+    id: 'fresh', name: 'Fresh', admin: false, training: { active: false, started_at: null }, unit: 'kg', body_weight: null, last_workout: null,
     workouts_this_week: 0, workouts_7d: 0,
     today: { date: '2026-10-22', routine_id: null, routine_name: null, rest_day: true }, rev: 0,
   });
@@ -116,7 +116,7 @@ test('an unreadable state file: every derived field null, nothing invented', asy
   const dir = dataDirWith({ alex: '{ not json' });
   const out = await buildSummary([users[0]], { reader: createStateReader(dir), now: NOW, envTz: '', effectiveRoutineId });
   assert.deepEqual(out.profiles[0], {
-    id: 'alex', name: 'Alex', admin: true, unit: null, body_weight: null, last_workout: null,
+    id: 'alex', name: 'Alex', admin: true, training: { active: false, started_at: null }, unit: null, body_weight: null, last_workout: null,
     workouts_this_week: null, workouts_7d: null, today: null, rev: null,
   });
 });
@@ -164,4 +164,52 @@ test('GET /ha/v1/summary reads from disk and never calls GET /api/data', async (
   assert.equal(body.profiles[0].last_workout.id, 'w6');
   assert.equal(body.profiles[0].today.routine_name, 'Pull B');
   assert.equal(api.calls.length, 0, 'no api call at all, GET /api/data least of all');
+});
+
+// Upstream's catalogue names, from the same api tree production imports them from.
+const { libraryName } = await import(pathToFileURL(path.join(UPSTREAM_API_DIR, 'coach', 'core', 'library.js')).href);
+
+test('last_workout.records: upstream recordsPayload (w.prs, heaviest done working set, names)', () => {
+  const last = alex.workouts.find(w => w.id === 'w6');
+  const withPrs = {
+    ...last,
+    prs: ['0025', 'c1', 'gone', { bad: 1 }],
+    entries: [
+      { id: '0025', sets: [
+        { w: 50, r: 10, done: true, phase: 'warmup' },   // warm-up: never the record
+        { w: 62.5, r: 5, done: true },
+        { w: 62.5, r: 6, done: true },                   // same load, more reps: this one
+        { w: 70, r: 3, done: false },                    // not done
+        { sides: { L: { w: 90, r: 1, done: true }, R: { w: 90, r: 1, done: true } } },
+      ] },
+      { id: 'c1', sets: [{ r: 12, done: true }] },       // no load: no weight, no reps
+    ],
+  };
+  const S = { ...alex, unit: 'lb', customEx: [{ id: 'c1', n: 'My row', custom: true }], workouts: [...alex.workouts.filter(w => w.id !== 'w6'), withPrs] };
+  const out = summarizeProfile(users[0], S, { now: NOW, envTz: '', effectiveRoutineId, libraryName });
+  assert.deepEqual(out.last_workout.records, [
+    { exercise_id: '0025', name: libraryName('0025') || '0025', weight: 62.5, reps: 6, unit: 'lb' },
+    { exercise_id: 'c1', name: 'My row', weight: null, reps: null, unit: 'lb' },
+    { exercise_id: 'gone', name: 'gone', weight: null, reps: null, unit: 'lb' },
+  ]);
+  assert.ok(libraryName('0025'), 'the fixture exercise is in upstream catalogue');
+  // Without the catalogue the id stands in, as upstream does for an unknown id.
+  const bare = summarizeProfile(users[0], S, { now: NOW, envTz: '', effectiveRoutineId });
+  assert.equal(bare.last_workout.records[0].name, '0025');
+  // Malformed prs/entries: an empty list, never a failed summary.
+  for (const prs of [null, 'x', {}, []]) {
+    const odd = { ...S, workouts: [...alex.workouts.filter(w => w.id !== 'w6'), { ...withPrs, prs, entries: 'nope' }] };
+    assert.deepEqual(summarizeProfile(users[0], odd, { now: NOW, envTz: '', effectiveRoutineId, libraryName }).last_workout.records, []);
+  }
+});
+
+test('training: live presence from /internal/users, active and started_at only', () => {
+  const startedAt = Date.parse('2026-10-22T12:00:00Z');
+  const on = summarizeProfile({ ...users[0], live: { startedAt, name: 'leak?' } }, alex, { now: NOW, envTz: '', effectiveRoutineId });
+  assert.deepEqual(on.training, { active: true, started_at: '2026-10-22T12:00:00.000Z' });
+  assert.deepEqual(summarizeProfile({ ...users[0], live: {} }, null, { now: NOW, envTz: '', effectiveRoutineId }).training, { active: true, started_at: null });
+  for (const live of [null, undefined, 'yes', [1], 5]) {
+    assert.deepEqual(summarizeProfile({ ...users[0], live }, alex, { now: NOW, envTz: '', effectiveRoutineId }).training, { active: false, started_at: null });
+  }
+  assert.ok(!JSON.stringify(on).includes('leak?'), 'nothing but the start time is passed on');
 });

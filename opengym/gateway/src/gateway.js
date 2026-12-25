@@ -6,19 +6,26 @@
 //   ingress peer        -> session for the HA user, then nginx, with framing allowed for HA
 //   /ha/v1/assistant    -> the add-on's own discovery, from loopback only (§6.2)
 //   /ha/v1/llm/*        -> the integration fetching and answering Coach requests (§6.3)
+//   /ha/v1/training     -> who is training now, as a long poll (§7)
 //   /ha/llm/*           -> openGym's Coach, from loopback with its own key only (§6.3)
+//   /ha/coach-memory*   -> the Coach's memory and persona of the caller's own profile (§6.6)
+//   /og-ha/v1/coach-consent -> the Coach consent sheet, for the caller's own profile (§6.3)
 //   any other peer      -> nginx untouched when direct access is on, else 403
 import http from 'node:http';
 import { callApi, ApiUnavailable } from './api.js';
+import { AI_CONSENT_PATH, aiConsentRoute } from './ai-consent.js';
 import { DISCOVERY_UUID } from './assistant.js';
 import { logBodyWeight, UNKNOWN_PROFILE } from './bodyweight.js';
 import { LLM_PATH } from './llm.js';
+import { COACH_MEMORY_PATH, createCoachMemory, sessionProfile } from './coach-memory.js';
 import { describeGyms, GYMS_UNAVAILABLE, setGym } from './gyms.js';
 import { InternalUnavailable } from './internal.js';
 import { addSessionCookie, ingressMethod, LENGTH_HEADER, METHOD_HEADER, rewriteIngressResponse, tunnelledLength, shouldDropOrigin, stripSessionCookies, utf8FromHeader } from './ingress.js';
 import { BadRequest, readJsonBody, sendJson } from './json.js';
 import { NOT_RESPONDING, proxyRequest, withoutHopByHop } from './proxy.js';
 import { buildSummary, createStateReader } from './summary.js';
+import { CALENDAR_UNAVAILABLE, calendarEvents, feedSharesWorkouts, parseRange } from './calendar.js';
+import { createTrainingWatch } from './training.js';
 import { bearerMatches } from './token.js';
 
 // The Supervisor's ingress proxy. Exactly this address, not the hassio /23: the network's
@@ -64,13 +71,16 @@ export function forwardHeaders(req, peer) {
 
 /**
  * The request handler. `config`: { directAccess, webUrl, apiUrl, integrationToken, version,
- * opengymVersion, dataDir, envTz }. `internal`: createInternalClient(). `assistant`: createAssistant(). `effectiveRoutineId`:
- * upstream queue.js. `gymLib`: async () => gyms.js loadGymLib(), or null when it cannot be
- * loaded. `peerOf` is injectable for tests only; production uses the socket.
+ * opengymVersion, dataDir, envTz, coachMemoryDir }. `internal`: createInternalClient(). `assistant`: createAssistant(). `effectiveRoutineId`:
+ * upstream queue.js. `calendarLib`: async () => calendar.js loadCalendarLib(), or null. `gymLib`: async () => gyms.js loadGymLib(), or null when it cannot be
+ * loaded. `libraryName`: upstream coach/core/library.js libraryName (exercise names in the
+ * summary's records), or null. `peerOf` is injectable for tests only; production uses the socket.
  */
-export function createGateway({ config, internal, effectiveRoutineId, gymLib = async () => null, assistant = null, llm = null, peerOf = socketPeer, log = console, now = () => Date.now() }) {
+export function createGateway({ config, internal, effectiveRoutineId, libraryName = null, gymLib = async () => null, calendarLib = async () => null, assistant = null, llm = null, aiConsent = null, training = null, peerOf = socketPeer, log = console, now = () => Date.now() }) {
   const web = new URL(config.webUrl);
   const reader = createStateReader(config.dataDir);
+  const trainingWatch = training || createTrainingWatch({ internal });
+  const coachMemory = createCoachMemory({ dir: config.coachMemoryDir, internal, apiUrl: config.apiUrl, log, now });
 
   // The id in an /ha/v1/profiles/{id}/... path, or null when it does not decode.
   const decodeId = raw => { try { return decodeURIComponent(raw); } catch { return null; } };
@@ -99,6 +109,23 @@ export function createGateway({ config, internal, effectiveRoutineId, gymLib = a
     const state = await reader.read(profileId); // null: none yet; a symbol: unreadable
     if (typeof state === 'symbol') return sendJson(res, 502, NOT_RESPONDING);
     return sendJson(res, 200, { profile_id: profileId, ...describeGyms(state, lib) });
+  }
+
+  // GET /ha/v1/calendar?profile=&start=&end= (contract §7), read from disk like the summary.
+  async function calendarRoute(req, res) {
+    const params = new URL(req.url || '/', 'http://gateway').searchParams;
+    const range = parseRange(params);
+    if (range.error) return sendJson(res, 400, { error: range.error });
+    const profileId = params.get('profile');
+    const users = await internal.users();
+    if (!profileId || !users.some(u => u.id === profileId && !u.disabled)) return sendJson(res, 404, UNKNOWN_PROFILE);
+    const lib = await calendarLib();
+    if (!lib) return sendJson(res, 502, CALENDAR_UNAVAILABLE);
+    const state = await reader.read(profileId); // null: none yet; a symbol: unreadable
+    if (typeof state === 'symbol') return sendJson(res, 502, NOT_RESPONDING);
+    // Finished workouts only when the person's own openGym calendar feed shares them.
+    const done = state ? await feedSharesWorkouts({ internal, apiUrl: config.apiUrl, uid: profileId }) : false;
+    return sendJson(res, 200, { profile_id: profileId, ...calendarEvents(state, { ...range, now: now(), envTz: config.envTz, lib, done }) });
   }
 
   async function health(req, res) {
@@ -140,12 +167,14 @@ export function createGateway({ config, internal, effectiveRoutineId, gymLib = a
       if (llm && pathname === '/ha/v1/llm/result' && req.method === 'POST') return await llm.result(req, res);
       if (pathname === '/ha/v1/profiles' && req.method === 'GET') {
         const users = await internal.users();
-        return sendJson(res, 200, { profiles: users.filter(u => !u.disabled).map(u => ({ id: u.id, name: u.name, admin: u.admin === true })) });
+        return sendJson(res, 200, { profiles: users.filter(u => !u.disabled).map(u => ({ id: u.id, name: u.name, admin: u.admin === true, ha_user_id: typeof u.ha === 'string' && u.ha ? u.ha : null })) });
       }
       if (pathname === '/ha/v1/summary' && req.method === 'GET') {
         const users = await internal.users();
-        return sendJson(res, 200, await buildSummary(users, { reader, now: now(), envTz: config.envTz, effectiveRoutineId }));
+        return sendJson(res, 200, await buildSummary(users, { reader, now: now(), envTz: config.envTz, effectiveRoutineId, libraryName }));
       }
+      if (pathname === '/ha/v1/calendar' && req.method === 'GET') return await calendarRoute(req, res);
+      if (pathname === '/ha/v1/training' && req.method === 'GET') return await trainingWatch.route(req, res);
       const g = /^\/ha\/v1\/profiles\/([^/]+)\/(gyms|gym)$/.exec(pathname);
       if (g && req.method === (g[2] === 'gym' ? 'POST' : 'GET')) return await gymRoute(req, res, decodeId(g[1]), g[2]);
       const m = /^\/ha\/v1\/profiles\/([^/]+)\/bodyweight$/.exec(pathname);
@@ -162,6 +191,29 @@ export function createGateway({ config, internal, effectiveRoutineId, gymLib = a
       if (err instanceof InternalUnavailable || err instanceof ApiUnavailable) return sendJson(res, 502, NOT_RESPONDING);
       throw err;
     }
+  }
+
+  // The Coach consent sheet's routes (ai-consent.js), for the caller's own profile: the HA user
+  // ingress names, or with direct access the openGym session's own cookie (as coach-memory.js).
+  async function consentRoute(req, res, peer) {
+    let uid;
+    try {
+      if (peer === INGRESS_PEER) {
+        const haUser = req.headers['x-remote-user-id'];
+        if (!haUser) return sendJson(res, 401, UNAUTHORIZED);
+        const session = await internal.haSession(haUser, utf8FromHeader(req.headers['x-remote-user-display-name'] || req.headers['x-remote-user-name'] || ''));
+        if (!session.token || session.user?.disabled === true || typeof session.user?.id !== 'string') return sendJson(res, 403, { error: 'this profile is disabled' });
+        uid = session.user.id;
+      } else {
+        if (!config.directAccess) return sendJson(res, 403, DIRECT_OFF);
+        uid = await sessionProfile(config.apiUrl, req.headers.cookie);
+        if (!uid) return sendJson(res, 401, UNAUTHORIZED);
+      }
+    } catch (err) {
+      if (err instanceof InternalUnavailable) return sendJson(res, 502, NOT_RESPONDING);
+      throw err;
+    }
+    return await aiConsentRoute(req, res, uid, aiConsent);
   }
 
   async function ingress(req, res, pathname, peer) {
@@ -214,6 +266,13 @@ export function createGateway({ config, internal, effectiveRoutineId, gymLib = a
       if (pathname === LLM_PATH || pathname.startsWith(`${LLM_PATH}/`)) {
         return llm ? await llm.openai(req, res, pathname, peer) : sendJson(res, 404, NOT_FOUND);
       }
+      // Never passed on either: the caller's own profile, from ingress or (direct access) its session.
+      if (pathname === COACH_MEMORY_PATH || pathname.startsWith(`${COACH_MEMORY_PATH}/`)) {
+        if (peer === INGRESS_PEER) return await coachMemory(req, res, pathname, 'ingress');
+        if (!config.directAccess) return sendJson(res, 403, DIRECT_OFF);
+        return await coachMemory(req, res, pathname, 'direct');
+      }
+      if (aiConsent && pathname === AI_CONSENT_PATH) return await consentRoute(req, res, peer);
       if (peer === INGRESS_PEER) return await ingress(req, res, pathname, peer);
       // Not ingress. /mcp authenticates each request with its own scoped token, so it is served
       // to any peer; everything else needs direct access turned on.

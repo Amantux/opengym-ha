@@ -8,13 +8,14 @@ own. The gateway's response body is never read on an error path, so nothing it
 from __future__ import annotations
 
 import logging
+import time
 from datetime import timedelta
 from typing import Any
 from urllib.parse import quote
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -22,13 +23,17 @@ from yarl import URL
 
 from .const import (
     DOMAIN,
+    EVENT_PERSONAL_RECORD,
     EVENT_WORKOUT_COMPLETED,
     PATH_BODYWEIGHT,
+    PATH_CALENDAR,
     PATH_GYM,
     PATH_GYMS,
     PATH_LLM_POLL,
     PATH_LLM_RESULT,
+    PATH_PROFILES,
     PATH_SUMMARY,
+    PATH_TRAINING,
     SCAN_INTERVAL,
 )
 
@@ -38,6 +43,8 @@ _LOGGER = logging.getLogger(__name__)
 _TIMEOUT = ClientTimeout(total=15)
 # The gateway holds a Coach poll for 25 s.
 _POLL_TIMEOUT = ClientTimeout(total=40)
+# The gateway holds a training poll for 25 s too.
+_TRAINING_TIMEOUT = ClientTimeout(total=40)
 # With no earlier workout to compare with, a workout only counts as just
 # completed if it ended at most this long ago.
 _RECENT = timedelta(hours=24)
@@ -107,8 +114,44 @@ class OpenGymClient:
         path = PATH_GYM.format(profile_id=quote(profile_id, safe=""))
         return await self._request("POST", path, {"gym": gym_id})
 
-    async def async_llm_poll(self, entities: list[str]) -> dict[str, Any]:
-        return await self._request("POST", PATH_LLM_POLL, {"entities": entities}, _POLL_TIMEOUT)
+    async def async_get_calendar(self, profile_id: str, start: str, end: str) -> dict[str, Any]:
+        """Events between two YYYY-MM-DD dates, both inclusive (contract §7)."""
+        url = self._base.with_path(PATH_CALENDAR).with_query(
+            {"profile": profile_id, "start": start, "end": end}
+        )
+        data = await self._request("GET", PATH_CALENDAR, url=url)
+        if not isinstance(data.get("events"), list):
+            raise OpenGymConnectionError("openGym sent an unexpected calendar")
+        return data
+
+    async def async_get_profiles(self) -> list[Any]:
+        """The enabled profiles, each with ``ha_user_id`` on a current add-on."""
+        data = await self._request("GET", PATH_PROFILES)
+        if not isinstance(data.get("profiles"), list):
+            raise OpenGymConnectionError("openGym sent an unexpected list of profiles")
+        return data["profiles"]
+
+    async def async_llm_poll(
+        self,
+        entities: list[str],
+        backends: list[dict[str, str]] | None = None,
+        preferred: str | None = None,
+    ) -> dict[str, Any]:
+        """Ask for Coach work; says which AI Task entities would answer (contract §6.3)."""
+        body: dict[str, Any] = {"entities": entities, "backends": backends or [], "preferred": preferred}
+        return await self._request("POST", PATH_LLM_POLL, body, _POLL_TIMEOUT)
+
+    async def async_get_training(self, since: str | None) -> dict[str, Any]:
+        """Who is training now; held by the gateway until that changes from `since`."""
+        url = self._base.with_path(PATH_TRAINING)
+        if since:
+            url = url.with_query({"since": since})
+        # Without `since` the gateway answers at once: the ordinary timeout, not the hold's.
+        timeout = _TRAINING_TIMEOUT if since else _TIMEOUT
+        data = await self._request("GET", PATH_TRAINING, timeout=timeout, url=url)
+        if not isinstance(data.get("cursor"), str) or not isinstance(data.get("profiles"), dict):
+            raise OpenGymConnectionError("openGym sent an unexpected training state")
+        return data
 
     async def async_llm_result(self, answer: dict[str, Any]) -> None:
         await self._request("POST", PATH_LLM_RESULT, answer)
@@ -119,8 +162,10 @@ class OpenGymClient:
         path: str,
         payload: dict[str, Any] | None = None,
         timeout: ClientTimeout = _TIMEOUT,
+        url: URL | None = None,
     ) -> dict[str, Any]:
-        url = self._base.with_path(path, encoded=True)
+        if url is None:
+            url = self._base.with_path(path, encoded=True)
         try:
             async with self._session.request(
                 method, url, headers=self._headers, json=payload, timeout=timeout
@@ -186,8 +231,34 @@ class OpenGymCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         # None until the first refresh, so history that existed before Home
         # Assistant started watching never fires an event.
         self._last_workouts: dict[str, Any] | None = None
+        # profile id -> (monotonic time, training) from the fast path (training.py).
+        self._fast_training: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    @callback
+    def async_set_training(self, training: dict[str, dict[str, Any]]) -> None:
+        """Just the ``training`` of the profiles given, between two summaries.
+
+        Updated in place and the listeners told, not ``async_set_updated_data``:
+        that would mark a failing summary as a success and push the next
+        summary back every time someone starts or ends a workout.
+        """
+        if not self.data:
+            return
+        now = time.monotonic()
+        changed = {}
+        for pid, value in training.items():
+            profile = self.data.get(pid)
+            if profile is None:
+                continue  # a new profile: the next summary adds it
+            self._fast_training[pid] = (now, value)
+            if profile.get("training") != value:
+                changed[pid] = {**profile, "training": value}
+        if changed:
+            self.data = {**self.data, **changed}
+            self.async_update_listeners()
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
+        asked = time.monotonic()
         try:
             summary = await self.client.async_get_summary()
         except OpenGymAuthError as err:
@@ -201,6 +272,13 @@ class OpenGymCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             for profile in summary["profiles"]
             if isinstance(profile, dict) and isinstance(profile.get("id"), str)
         }
+        # A summary asked for before the fast path last spoke may be older
+        # than it: keep the newer training rather than flip back for a minute.
+        for pid, (at, value) in list(self._fast_training.items()):
+            if at < asked:
+                del self._fast_training[pid]
+            elif pid in profiles:
+                profiles[pid] = {**profiles[pid], "training": value}
         self._fire_workout_events(profiles)
         return profiles
 
@@ -246,3 +324,18 @@ class OpenGymCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                     "duration_min": new.get("duration_min"),
                 },
             )
+            records = new.get("records")
+            if isinstance(records, list) and (
+                records := [r for r in records if isinstance(r, dict)]
+            ):
+                # The same completed workout, when openGym marked records in it.
+                self.hass.bus.async_fire(
+                    EVENT_PERSONAL_RECORD,
+                    {
+                        "profile_id": pid,
+                        "profile_name": profile.get("name"),
+                        "date": new.get("date"),
+                        "routine_name": new.get("routine_name"),
+                        "records": records,
+                    },
+                )
