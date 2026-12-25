@@ -81,7 +81,46 @@ function routineNameOf(S, id) {
   return r && typeof r.name === 'string' ? r.name : null;
 }
 
-function lastWorkout(S, list) {
+// Upstream's records payload (api/integrations/events.js recordsPayload, v1.4.7): `w.prs` is the
+// app's own list of exercises whose top load beat every earlier one; the set shown is the
+// heaviest done working set of that exercise (tie: more reps). At most 60, as upstream sends.
+const MAX_RECORDS = 60;
+const finiteNum = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const isWarmupSet = s => (s.phase != null && s.phase !== '' ? s.phase === 'warmup' : s.warmup === true);
+
+/** A custom exercise's own name (the app stores it as `n`), else the catalogue's, else the id. */
+function exerciseNameOf(S, id, libraryName) {
+  const own = records(S.customEx).find(c => String(c.id) === id);
+  const mine = [own?.n, own?.name].find(n => typeof n === 'string' && n.trim());
+  if (mine) return mine.slice(0, 80);
+  const lib = safely(() => (libraryName ? libraryName(id) : null));
+  return typeof lib === 'string' && lib ? lib.slice(0, 80) : id.slice(0, 80);
+}
+
+function recordsOf(S, w, libraryName) {
+  if (!Array.isArray(w.prs)) return [];
+  const unit = profileUnit(S);
+  const out = [];
+  for (const raw of w.prs.slice(0, MAX_RECORDS)) {
+    if (typeof raw !== 'string' && typeof raw !== 'number') continue;
+    const id = String(raw).slice(0, 40);
+    const entry = records(w.entries).find(e => String(e.id).slice(0, 40) === id);
+    // A two-sided set (`sides`) has no single weight upstream would show, so it is never the best.
+    const best = records(entry?.sets)
+      .filter(s => s.done === true && !s.sides && !isWarmupSet(s) && finiteNum(s.w) !== null)
+      .sort((a, b) => b.w - a.w || (finiteNum(b.r) ?? 0) - (finiteNum(a.r) ?? 0))[0];
+    out.push({
+      exercise_id: id,
+      name: exerciseNameOf(S, id, libraryName),
+      weight: best ? best.w : null,
+      reps: best ? finiteNum(best.r) : null,
+      unit,
+    });
+  }
+  return out;
+}
+
+function lastWorkout(S, list, libraryName) {
   let best = null;
   for (const item of list) {
     const when = finiteTime(item.w.end) ?? finiteTime(item.w.start) ?? 0;
@@ -103,6 +142,7 @@ function lastWorkout(S, list) {
     routine_name: name,
     // Upstream coach-insights: whole minutes between start and end, null when either is missing.
     duration_min: start !== null && end !== null ? Math.round(Math.max(0, end - start) / 60_000) : null,
+    records: safely(() => recordsOf(S, w, libraryName)) || [],
   };
 }
 
@@ -114,7 +154,7 @@ function safely(fn) {
  * One profile's summary from its document `S` (null = no state file, UNREADABLE = a file that
  * does not parse). `now` is ms since the epoch.
  */
-export function summarizeProfile(user, S, { now, envTz, effectiveRoutineId }) {
+export function summarizeProfile(user, S, { now, envTz, effectiveRoutineId, libraryName = null }) {
   const head = { id: user.id, name: typeof user.name === 'string' ? user.name : null, admin: user.admin === true };
   if (S === UNREADABLE) {
     return { ...head, unit: null, body_weight: null, last_workout: null, workouts_this_week: null, workouts_7d: null, today: null, rev: null };
@@ -141,7 +181,7 @@ export function summarizeProfile(user, S, { now, envTz, effectiveRoutineId }) {
     ...head,
     unit: profileUnit(S),
     body_weight: safely(() => latestWeighIn(S)),
-    last_workout: dated && safely(() => lastWorkout(S, dated)),
+    last_workout: dated && safely(() => lastWorkout(S, dated, libraryName)),
     workouts_this_week: dated && dated.filter(x => weekKey(x.day, ws) === thisWeek).length,
     workouts_7d: dated && dated.filter(x => x.day >= weekAgo && x.day <= today).length,
     today: todayPlan,
@@ -190,13 +230,13 @@ export function createStateReader(dataDir) {
 }
 
 /** The full /ha/v1/summary body for `users` (from GET /internal/users). */
-export async function buildSummary(users, { reader, now = Date.now(), envTz, effectiveRoutineId }) {
+export async function buildSummary(users, { reader, now = Date.now(), envTz, effectiveRoutineId, libraryName = null }) {
   const live = users.filter(u => !u.disabled);
   reader.retain(live.map(u => u.id));
   const profiles = [];
   for (const user of live) {
     const S = await reader.read(user.id);
-    profiles.push(summarizeProfile(user, S, { now, envTz, effectiveRoutineId }));
+    profiles.push(summarizeProfile(user, S, { now, envTz, effectiveRoutineId, libraryName }));
   }
   return { generated_at: new Date(now).toISOString(), profiles };
 }

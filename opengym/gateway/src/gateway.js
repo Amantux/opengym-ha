@@ -66,9 +66,10 @@ export function forwardHeaders(req, peer) {
  * The request handler. `config`: { directAccess, webUrl, apiUrl, integrationToken, version,
  * opengymVersion, dataDir, envTz }. `internal`: createInternalClient(). `assistant`: createAssistant(). `effectiveRoutineId`:
  * upstream queue.js. `gymLib`: async () => gyms.js loadGymLib(), or null when it cannot be
- * loaded. `peerOf` is injectable for tests only; production uses the socket.
+ * loaded. `libraryName`: upstream coach/core/library.js libraryName (exercise names in the
+ * summary's records), or null. `peerOf` is injectable for tests only; production uses the socket.
  */
-export function createGateway({ config, internal, effectiveRoutineId, gymLib = async () => null, assistant = null, llm = null, peerOf = socketPeer, log = console, now = () => Date.now() }) {
+export function createGateway({ config, internal, effectiveRoutineId, libraryName = null, gymLib = async () => null, assistant = null, llm = null, peerOf = socketPeer, log = console, now = () => Date.now() }) {
   const web = new URL(config.webUrl);
   const reader = createStateReader(config.dataDir);
 
@@ -144,7 +145,7 @@ export function createGateway({ config, internal, effectiveRoutineId, gymLib = a
       }
       if (pathname === '/ha/v1/summary' && req.method === 'GET') {
         const users = await internal.users();
-        return sendJson(res, 200, await buildSummary(users, { reader, now: now(), envTz: config.envTz, effectiveRoutineId }));
+        return sendJson(res, 200, await buildSummary(users, { reader, now: now(), envTz: config.envTz, effectiveRoutineId, libraryName }));
       }
       const g = /^\/ha\/v1\/profiles\/([^/]+)\/(gyms|gym)$/.exec(pathname);
       if (g && req.method === (g[2] === 'gym' ? 'POST' : 'GET')) return await gymRoute(req, res, decodeId(g[1]), g[2]);

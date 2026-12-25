@@ -77,7 +77,7 @@ SENSORS: tuple[OpenGymSensorDescription, ...] = (
         value_fn=lambda p: _timestamp(_part(p, "last_workout").get("ended_at")),
         attrs_fn=lambda p: {
             key: _part(p, "last_workout").get(key)
-            for key in ("routine_name", "duration_min", "date")
+            for key in ("routine_name", "duration_min", "date", "records")
         },
     ),
     OpenGymSensorDescription(

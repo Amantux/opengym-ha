@@ -22,6 +22,7 @@ from yarl import URL
 
 from .const import (
     DOMAIN,
+    EVENT_PERSONAL_RECORD,
     EVENT_WORKOUT_COMPLETED,
     PATH_BODYWEIGHT,
     PATH_GYM,
@@ -246,3 +247,18 @@ class OpenGymCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                     "duration_min": new.get("duration_min"),
                 },
             )
+            records = new.get("records")
+            if isinstance(records, list) and (
+                records := [r for r in records if isinstance(r, dict)]
+            ):
+                # The same completed workout, when openGym marked records in it.
+                self.hass.bus.async_fire(
+                    EVENT_PERSONAL_RECORD,
+                    {
+                        "profile_id": pid,
+                        "profile_name": profile.get("name"),
+                        "date": new.get("date"),
+                        "routine_name": new.get("routine_name"),
+                        "records": records,
+                    },
+                )

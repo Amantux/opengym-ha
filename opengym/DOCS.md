@@ -154,7 +154,7 @@ Each openGym profile becomes a device with these sensors, refreshed every minute
 | Sensor | Shows |
 | --- | --- |
 | Body weight | The latest weigh-in, in the profile's unit. Kept as long-term statistics, so it graphs like any other Home Assistant sensor. |
-| Last workout | When the latest workout ended. |
+| Last workout | When the latest workout ended. Its `records` attribute lists the personal records set in it. |
 | Workouts this week | Workouts since the start of this week. |
 | Workouts last 7 days | Workouts in the last 7 days. |
 | Today's routine | The routine planned for today, or `Rest day`. |
@@ -246,6 +246,29 @@ started, or for an older workout that is the latest again because a newer one wa
 Home Assistant has seen no earlier workout for a profile, the workout must have ended in the last
 24 hours (without an end time: be dated today or yesterday), so history imported from another
 app is not announced.
+
+**`opengym_personal_record`** fires together with `opengym_workout_completed` when openGym marked
+personal records in that workout (the trophy the app shows when you finish). Its data:
+`profile_id`, `profile_name`, `date`, `routine_name` and `records`, a list with one entry per
+exercise: `exercise_id`, `name`, `weight` and `reps` (the heaviest working set, or null when the
+exercise has none with a weight) and `unit` (the profile's, `kg` or `lb`).
+
+```yaml
+automation:
+  - alias: "Celebrate a personal record"
+    triggers:
+      - trigger: event
+        event_type: opengym_personal_record
+    actions:
+      - action: notify.mobile_app_my_phone
+        data:
+          title: "New record!"
+          message: >-
+            {{ trigger.event.data.profile_name }}:
+            {% for r in trigger.event.data.records -%}
+              {{ r.name }}{% if r.weight is not none %} {{ r.weight }} {{ r.unit }} × {{ r.reps }}{% endif %}{{ ', ' if not loop.last }}
+            {%- endfor %}
+```
 
 ### Example: log weight from a smart scale
 

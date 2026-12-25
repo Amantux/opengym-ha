@@ -366,7 +366,9 @@ that is not disabled.
     "id": "…", "name": "Alex", "admin": true, "unit": "kg",
     "body_weight": {"value": 80.2, "unit": "kg", "date": "2026-10-21", "measured_at": "2026-10-21T05:30:00.000Z"},
     "last_workout": {"id": "…", "date": "2026-10-21", "started_at": "…", "ended_at": "…",
-                     "routine_name": "Push A", "duration_min": 52},
+                     "routine_name": "Push A", "duration_min": 52,
+                     "records": [{"exercise_id": "0025", "name": "barbell bench press",
+                                  "weight": 62.5, "reps": 6, "unit": "kg"}]},
     "workouts_this_week": 3,
     "workouts_7d": 4,
     "today": {"date": "2026-10-22", "routine_id": "…", "routine_name": "Pull B", "rest_day": false},
@@ -383,6 +385,12 @@ that is not disabled.
   upstream's own setting if the profile has one, else Monday.
 - `today` = upstream `effectiveRoutineId(S, date)` imported from `${UPSTREAM_API_DIR}/queue.js`.
 - `body_weight` = the entry with the latest `d` (tie → latest `t`); `value` in the profile unit.
+- `last_workout.records` = upstream `recordsPayload` (`api/integrations/events.js`): one entry
+  per id in the workout's `prs` (at most 60, ids cut to 40 chars; non-string/number ids skipped).
+  `name`: the custom exercise's `n` (or `name`), else upstream `libraryName(id)` imported from
+  `${UPSTREAM_API_DIR}/coach/core/library.js` (optional: missing → the id), else the id.
+  `weight`/`reps`: the done, non-warm-up, one-sided set with the highest `w` (tie → more `r`),
+  `null` when there is none; `unit` = the profile unit. `[]` when `prs` is missing or malformed.
 - Any field the gateway cannot derive is `null`, never invented.
 
 ### `POST /ha/v1/profiles/{id}/bodyweight`
@@ -530,6 +538,9 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
   keeps the stored one. No event on the first refresh or for a profile seen for the first time.
   With no earlier workout stored for the profile it fires only if `ended_at` is at most 24 h
   old, or, without a usable `ended_at`, the date is today or yesterday in HA's time zone.
+- Event `opengym_personal_record` `{profile_id, profile_name, date, routine_name, records}`
+  fires right after `opengym_workout_completed`, for the same workout, when its
+  `last_workout.records` holds at least one object (non-objects are dropped).
 
 ## 10. Versions
 

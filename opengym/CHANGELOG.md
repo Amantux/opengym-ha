@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New event `opengym_personal_record` when a finished workout sets personal records, with each exercise, weight and reps. The Last workout sensor lists them too. See the documentation.
+
 ## 0.5.1
 
 - Maintenance release; no user-visible change.
