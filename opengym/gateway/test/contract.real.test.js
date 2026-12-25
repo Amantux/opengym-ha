@@ -200,7 +200,7 @@ test('real api: the Coach is set up, "Test the Coach" is answered through the br
   const tested = await admin('POST', '/api/admin/coach/test', {});
   assert.equal(tested.ok, true, tested.error);
   assert.equal(asked.length, 1);
-  assert.equal(asked[0].model, null);
+  assert.deepEqual([asked[0].model, asked[0].platform], ['ai_task.stub', 'stub'], 'named, not "the preferred one"');
   assert.equal(asked[0].profile, null, 'a test run is nobody\'s');
 
   // A real job of each of two profiles, through upstream's job runner and compatible adapter: the
@@ -215,8 +215,11 @@ test('real api: the Coach is set up, "Test the Coach" is answered through the br
     const r = await callApi(apiUrl, 'POST', '/api/coach/ask', { token: await internal.session(other.id), body: { text: 'Before agreeing' } });
     assert.equal(r.status, 202, JSON.stringify(r.json));
     const running = async () => (await callApi(apiUrl, 'GET', '/api/coach/status', { token: await internal.session(other.id) })).json?.job;
-    for (let i = 0; i < 200 && await running(); i++) await new Promise(res => setTimeout(res, 50));
+    for (let i = 0; i < 400 && await running(); i++) await new Promise(res => setTimeout(res, 50));
     assert.equal(asked.length, at, 'not handed to Home Assistant');
+    // A passing failure for upstream (not counted as a scheduled round's review).
+    const last = (await callApi(apiUrl, 'GET', '/api/coach/status', { token: await internal.session(other.id) })).json;
+    assert.ok(!JSON.stringify(last).includes('"errorClass":"provider"'), JSON.stringify(last).slice(0, 300));
   }
   for (const u of [user, other]) assert.equal(consent.agree(u.id, 'ai_task.stub|stub'), true);
   for (const u of [other, user]) {

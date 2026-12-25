@@ -20,7 +20,8 @@ after(async () => { for (const c of cleanups.reverse()) await c(); });
 const KEY = 'k'.repeat(43);
 const ha = [['authorization', `Bearer ${TOKEN}`], ['content-type', 'application/json']];
 // Everyone has agreed: consent is ai-consent.test.js's.
-const AGREED = { allows: () => true, backendFor: () => ({}), noteModel() {}, report() {} };
+// Pinned like the real store pins: the named entity, else the preferred one (here ai_task.one).
+const AGREED = { allows: () => true, backendFor: m => ({ entity_id: m || 'ai_task.one', platform: 'stub' }), noteModel() {}, report() {} };
 
 /** A bridge and a stand-in for the integration: `answer(job, n)` -> what it posts back. */
 async function setup({ answer = null, entities = ['ai_task.one'], ...opts } = {}) {

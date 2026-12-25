@@ -6,6 +6,7 @@
 // Everything is in memory: a restart fails the request in flight, which openGym reports.
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { backendKey } from './ai-consent.js';
 import { judge, unsupportedIn } from './answer.js';
 import { BadRequest, readJsonBody, sendJson } from './json.js';
 
@@ -34,13 +35,18 @@ const FINAL = 422;
 const NOT_CONNECTED = 'Home Assistant is not asking for work yet. Check that the openGym integration is set up and up to date (restart Home Assistant after an add-on update), then try again in a minute.';
 const NO_AI_TASK = 'Home Assistant has no AI Task entity. Add one of its AI integrations (Settings, Devices & services) with an AI task, on Home Assistant 2025.7 or newer.';
 const NO_BACKEND = 'Home Assistant has not said which AI Task entity it would use. Set a preferred one under Settings, System, AI tasks, and keep the openGym integration up to date.';
-const NOT_ASKED = 'Home Assistant AI: not agreed to for this profile yet. Open openGym from the Home Assistant sidebar to read where the Coach sends your data, and agree there.';
+const NOT_ASKED = 'Home Assistant AI: not agreed to for this profile yet. Open the Coach in openGym to read where it sends your data, and agree there.';
+// How often the add-on log says that a profile's requests are held back for its consent.
+const REFUSAL_LOG_MS = 60 * 60_000;
 const OPENGYM_DOWN = 'openGym could not say whose request this is; try again in a minute.';
 const TIMED_OUT = 'Home Assistant did not answer in time';
 
 // "Test the Coach" (upstream api/coach/jobs.js testRun): the one request with no profile behind
 // it, and nothing of anybody's in it. Matched whole, so nothing else passes as one.
 export const TEST_PROMPT = 'Reply with exactly this JSON object and nothing else: {"coach_contract":1,"ok":true}';
+// Upstream's api/coach/core/system-prompt.js SYSTEM_PROMPT: the system message testRun's request
+// carries (the compatible adapter sends it alone when the call has no system part of its own).
+export const SYSTEM_PROMPT = 'You are the openGym Coach. Answer only the supplied task and return exactly the requested JSON. You have no tools, filesystem access, external services, or persistent memory.';
 
 // The add-on's own repair rounds for an answer of the wrong shape, before upstream's one.
 const MAX_REPAIRS = 2;
@@ -51,6 +57,9 @@ const textOf = content => (typeof content === 'string' ? content
   : Array.isArray(content) ? content.map(p => (typeof p?.text === 'string' ? p.text : '')).join('') : '');
 
 const LABELS = { system: 'Instructions from openGym', user: 'Request from openGym', assistant: 'Earlier answer' };
+// The sections are told apart by lines starting "===". Text inside a message (a person's own
+// Coach notes, say) cannot start one: such a line gets a space in front.
+const unlabelled = text => String(text).replace(/^(?====)/gm, ' ');
 
 /** AI Task takes one block of instructions, and no JSON schema the add-on can rely on: the
  *  messages become labelled sections of text, and the wanted shape is stated in words. The
@@ -59,7 +68,7 @@ export function instructionsFor(body) {
   const sections = (Array.isArray(body?.messages) ? body.messages : [])
     .map(m => ({ role: typeof m?.role === 'string' ? m.role : 'user', text: textOf(m?.content) }))
     .filter(m => m.text)
-    .map(m => `=== ${LABELS[m.role] || LABELS.user} ===\n${m.text}`);
+    .map(m => `=== ${LABELS[m.role] || LABELS.user} ===\n${unlabelled(m.text)}`);
   if (!sections.length) return null;
   const format = body.response_format;
   if (format?.type === 'json_schema' && format.json_schema?.schema) {
@@ -72,16 +81,21 @@ export function instructionsFor(body) {
 
 /** The same instructions, with the answer that did not have the asked-for shape and why. */
 export function repairFor(instructions, judged) {
-  const errors = judged.errors.slice(0, REPAIR_ERRORS_MAX).map(e => `- ${String(e).slice(0, 200)}`).join('\n');
-  return `${instructions}\n\n=== Your previous answer (rejected) ===\n${String(judged.text).slice(0, REPAIR_ANSWER_MAX)}`
+  const errors = judged.errors.slice(0, REPAIR_ERRORS_MAX).map(e => `- ${unlabelled(String(e).slice(0, 200))}`).join('\n');
+  return `${instructions}\n\n=== Your previous answer (rejected) ===\n${unlabelled(String(judged.text).slice(0, REPAIR_ANSWER_MAX))}`
     + `\n\n=== Why it was rejected ===\n${errors}`
     + '\n\nAnswer again: only the corrected JSON object, matching the JSON Schema above.';
 }
 
-/** Whether this is upstream's "Test the Coach" request. */
+/** Whether this is upstream's "Test the Coach" request, exactly: one user message that is its
+ *  fixed prompt, at most one system message that is its fixed system prompt, nothing else. */
 export function isTestRun(body) {
-  const asked = (Array.isArray(body?.messages) ? body.messages : []).filter(m => m?.role === 'user');
-  return asked.length === 1 && textOf(asked[0].content) === TEST_PROMPT;
+  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  const users = messages.filter(m => m?.role === 'user');
+  const systems = messages.filter(m => m?.role === 'system');
+  return users.length === 1 && textOf(users[0].content) === TEST_PROMPT
+    && systems.length <= 1 && systems.every(m => textOf(m.content) === SYSTEM_PROMPT)
+    && users.length + systems.length === messages.length;
 }
 
 /** The handle in the payload's `meta.profile` (upstream payload.js build), or null. Only the first
@@ -124,14 +138,18 @@ export function createLlmBridge({ enabled, key, profileFor = async () => null, c
 
   function dispatch() {
     while (queue.length && pollers.size) {
+      const job = queue.shift();
+      // Checked again at the moment it would leave: consent may have changed since it queued.
+      const entry = jobs.get(job.id);
+      if (!entry || !entry.gate()) { entry?.done({ refused: true }); continue; }
       const poller = pollers.values().next().value;
-      poller(queue.shift());
+      poller(job);
     }
   }
 
-  /** One round with Home Assistant: { text } | { error, kind } | { timeout: true } | null when
-   *  openGym gave up (`closed`). */
-  function ask(job, limitMs, closed) {
+  /** One round with Home Assistant: { text } | { error, kind } | { timeout: true } |
+   *  { refused: true } when `gate()` says no at hand-out | null when openGym gave up (`closed`). */
+  function ask(job, gate, limitMs, closed) {
     return new Promise(resolve => {
       let settled = false;
       const done = value => {
@@ -147,11 +165,28 @@ export function createLlmBridge({ enabled, key, profileFor = async () => null, c
       const gone = () => done(null);
       const timer = setTimeout(() => done({ timeout: true }), Math.max(0, limitMs));
       if (closed.gone) return done(null);
+      if (!gate()) return done({ refused: true });
       closed.on('gone', gone);
-      jobs.set(job.id, { done });
+      jobs.set(job.id, { done, gate });
       queue.push(job);
       dispatch();
     });
+  }
+
+  // A new backend or a withdrawal: queued jobs that no longer pass never leave.
+  consent?.onChange?.(() => {
+    for (const job of [...queue]) {
+      const entry = jobs.get(job.id);
+      if (entry && !entry.gate()) entry.done({ refused: true });
+    }
+  });
+
+  const refusedAt = new Map(); // profile -> when the log last said so
+  function logRefusal(profile) {
+    const who = profile || 'unknown';
+    if (now() - (refusedAt.get(who) ?? -Infinity) < REFUSAL_LOG_MS) return;
+    refusedAt.set(who, now());
+    log.log(`openGym gateway: Coach: a request of profile ${who} was not sent to Home Assistant's AI: that profile has not agreed to it yet (it is asked when it opens the Coach)`);
   }
 
   /** The loopback side openGym's api calls. */
@@ -197,10 +232,17 @@ export function createLlmBridge({ enabled, key, profileFor = async () => null, c
 
     // Nothing leaves for Home Assistant without the person's yes to the entity that would answer.
     // Without a consent store nobody has said yes (fail closed); nor has nobody (a null profile).
-    if (!isTestRun(body) && !consent?.allows(profile, entity)) {
-      if (!consent?.backendFor(entity)) return apiError(res, PASSING, NO_BACKEND);
-      return apiError(res, FINAL, NOT_ASKED);
-    }
+    // The job names that entity itself (never "the preferred one", which Home Assistant would
+    // resolve when it runs), and the yes is asked again before every hand-out, repairs included.
+    const testRun = isTestRun(body);
+    const backend = consent?.backendFor(entity) || null;
+    if (!backend && !testRun) return apiError(res, PASSING, NO_BACKEND);
+    const agreed = backend ? backendKey(backend) : undefined;
+    const gate = testRun ? () => true : () => !!consent?.allows(profile, entity, agreed);
+    // Passing, not final: an automatic review runs again 15 minutes later, so it goes ahead once
+    // the person agrees, rather than counting as that round's review. Refused before any work.
+    if (!gate()) { logRefusal(profile); return apiError(res, PASSING, NOT_ASKED); }
+    const pinned = backend ? { model: backend.entity_id, platform: backend.platform } : { model: entity };
 
     const format = body.response_format;
     const wantsJson = format?.type === 'json_schema' || format?.type === 'json_object';
@@ -224,8 +266,13 @@ export function createLlmBridge({ enabled, key, profileFor = async () => null, c
     let text = instructions;
     for (let round = 0; ; round++) {
       const limit = round === 0 ? answerMs - (now() - started) : Math.min(answerMs, repairMs) - (now() - started);
-      const outcome = await ask({ id: crypto.randomUUID(), model: entity, instructions: text, profile }, limit, closed);
+      const outcome = await ask({ id: crypto.randomUUID(), ...pinned, instructions: text, profile }, gate, limit, closed);
       if (!outcome) return;
+      if (outcome.refused) {
+        if (round > 0) break; // what came back before the no is all that is used
+        logRefusal(profile);
+        return apiError(res, PASSING, consent?.backendFor(entity) ? NOT_ASKED : NO_BACKEND);
+      }
       if (round > 0 && typeof outcome.text !== 'string') break; // a repair that failed: use what there is
       if (outcome.timeout || outcome.kind === 'timeout') {
         // Upstream's own deadline is the one that should end it, so it says "took too long" (a
@@ -276,7 +323,8 @@ export function createLlmBridge({ enabled, key, profileFor = async () => null, c
     if (!res.destroyed) sendJson(res, 200, { enabled: true, request: job });
   }
 
-  /** POST /ha/v1/llm/result {id, text} or {id, error, kind?}; kind is 'timeout' or 'unavailable'. */
+  /** POST /ha/v1/llm/result {id, text} or {id, error, kind?}; kind is 'timeout' or 'unavailable'
+   *  ('unavailable' also when the entity the job names is gone or now another integration's). */
   async function result(req, res) {
     let body;
     try { body = await readJsonBody(req, MAX_BODY); } catch (err) {
