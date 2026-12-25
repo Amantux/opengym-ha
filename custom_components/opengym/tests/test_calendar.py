@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
@@ -131,3 +131,31 @@ def test_to_event_shapes_and_malformed_records():
     assert to_event({**PLANNED, "routine_name": None}).summary == "Workout"
     for bad in (None, "x", {}, {"kind": "planned", "date": "nope"}, {**DONE, "start": "2026-10-21"}):
         assert to_event(bad) is None
+
+
+async def test_a_huge_range_is_cut_to_the_days_events_exist_on(hass, aioclient_mock, utc):
+    aioclient_mock.get(CALENDAR_URL, json={"events": [DONE, PLANNED]})
+    entry = await setup_entry(hass, aioclient_mock, summary(ALEX))
+    entity = hass.data["calendar"].get_entity(_calendar_id(hass, entry, ALEX["id"]))
+    before = len(calls(aioclient_mock, "get", "/ha/v1/calendar"))
+
+    events = await entity.async_get_events(
+        hass,
+        datetime(1, 1, 1, tzinfo=UTC),
+        datetime(9999, 12, 31, tzinfo=UTC),
+    )
+
+    assert {e.summary for e in events} == {"✓ Push A", "Pull B"}  # one answer per piece
+    sent = calls(aioclient_mock, "get", "/ha/v1/calendar")[before:]
+    assert len(sent) == 2  # not ~30,000 pieces of 120 days
+    assert sent[0][1].query["start"] == "2026-07-22"  # 92 days back
+    assert sent[-1][1].query["end"] == "2026-12-19"  # 58 days ahead
+
+    # A range wholly outside that window asks nothing.
+    before = len(calls(aioclient_mock, "get", "/ha/v1/calendar"))
+    far = datetime(2030, 1, 1, tzinfo=UTC)
+    assert await entity.async_get_events(hass, far, far + timedelta(days=400)) == []
+    assert await entity.async_get_events(
+        hass, datetime(1, 1, 1, tzinfo=UTC), datetime(2000, 1, 1, tzinfo=UTC)
+    ) == []
+    assert len(calls(aioclient_mock, "get", "/ha/v1/calendar")) == before
