@@ -60,6 +60,8 @@ const ERR = {
   badJson: { error: 'The request body is not valid JSON.' },
   badSetting: { error: 'Send JSON {"soul_enabled": true} or {"soul_enabled": false}.' },
   storage: { error: 'Could not save. The add-on could not write to its data folder; check the add-on log.' },
+  readFailed: { error: 'Could not read the Coach memory from the add-on\'s data folder; check the add-on log.' },
+  aborted: { error: 'The upload was cut off. Try again.' },
 };
 const tooLong = which => ({ error: `${which === 'soul' ? 'The persona' : 'The memory'} is longer than ${LIMITS[which].toLocaleString('en')} characters. Shorten it, then save again.`, limit: LIMITS[which] });
 
@@ -85,9 +87,12 @@ function readBody(req, maxBytes, over) {
       chunks.push(chunk);
     });
     req.on('end', () => { if (!done) { done = true; resolve(Buffer.concat(chunks).toString('utf8')); } });
-    req.on('error', err => { if (!done) { done = true; reject(err); } });
+    // A client gone mid-body is not a storage problem: its own error, not an fs code.
+    req.on('error', () => { if (!done) { done = true; reject(new BodyError(400, ERR.aborted)); } });
   });
 }
+
+const sameHost = (origin, host) => { try { return new URL(origin).host === String(host || ''); } catch { return false; } };
 
 const mediaType = req => String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
 
@@ -127,7 +132,7 @@ export function writeAtomic(dir, name, text) {
   const tmp = path.join(dir, `.${name}.${crypto.randomBytes(6).toString('hex')}.tmp`);
   const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
   try {
-    fs.writeSync(fd, text);
+    fs.writeFileSync(fd, text); // loops until every byte is written
     fs.fsyncSync(fd);
   } catch (e) {
     fs.closeSync(fd);
@@ -168,6 +173,32 @@ function sessionProfile(apiUrl, cookie, timeoutMs = 5_000) {
     req.on('error', () => reject(new InternalUnavailable()));
     req.end();
   });
+}
+
+/**
+ * Removes the folders of profiles that no longer exist (an account deleted in openGym), so their
+ * notes do not outlive them on disk and in backups. The folders are listed BEFORE the profiles
+ * are asked for: a folder is only ever written for a profile that already exists, so one that is
+ * listed and missing from the answer belongs to a deleted profile, never to a new one. Any
+ * failure to ask removes nothing. -> the number removed.
+ */
+export async function sweepDeleted({ dir, internal, log = console }) {
+  if (!dir) return 0;
+  let names;
+  try { names = fs.readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { return 0; }
+  if (!names.length) return 0;
+  let users;
+  try { users = await internal.users(); } catch { return 0; }
+  if (!Array.isArray(users) || !users.length) return 0; // openGym never answers "no profiles" for a live instance
+  const live = new Set(users.map(u => u.id));
+  let removed = 0;
+  for (const name of names) {
+    const pdir = profileDir(dir, name);
+    if (!pdir || live.has(name)) continue;
+    try { fs.rmSync(pdir, { recursive: true, force: true }); removed += 1; } catch { /* next time */ }
+  }
+  if (removed) log.log(`openGym gateway: removed the Coach memory of ${removed} deleted profile(s)`);
+  return removed;
 }
 
 /**
@@ -234,6 +265,8 @@ export function createCoachMemory({ dir, internal, apiUrl, log = console }) {
     if (!known) return refuse(404, ERR.notFound);
     const site = req.headers['sec-fetch-site'];
     if (req.method !== 'GET' && site && site !== 'same-origin') return refuse(403, ERR.crossSite);
+    // No Sec-Fetch-Site (an older browser): an Origin, when sent, must be this host.
+    if (req.method !== 'GET' && !site && req.headers.origin && !sameHost(req.headers.origin, req.headers.host)) return refuse(403, ERR.crossSite);
     try {
       const who = await whoIs(req, via);
       if (!who.uid) return refuse(who.status, who.body);
@@ -252,7 +285,7 @@ export function createCoachMemory({ dir, internal, apiUrl, log = console }) {
       if (err instanceof InternalUnavailable) return refuse(502, ERR.unavailable);
       if (err && typeof err.code === 'string' && /^E[A-Z]+$/.test(err.code)) {
         log.error(`openGym gateway: coach memory: storage error ${err.code}`);
-        return sendJson(res, 500, ERR.storage);
+        return sendJson(res, 500, req.method === 'GET' ? ERR.readFailed : ERR.storage);
       }
       throw err;
     }

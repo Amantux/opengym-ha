@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DIRECT_OFF, INGRESS_PEER } from '../src/gateway.js';
-import { clean, LIMITS, profileDir, SOUL_TEMPLATE, writeAtomic } from '../src/coach-memory.js';
+import { clean, LIMITS, profileDir, SOUL_TEMPLATE, sweepDeleted, writeAtomic } from '../src/coach-memory.js';
 import { haSessionStore, json, request, startFakeApi, startFakeInternal, startGateway, tmpDir } from './helpers/servers.js';
 
 const cleanups = [];
@@ -192,4 +192,24 @@ test("direct access: upstream's own session cookie names the profile; forged ide
   assert.equal((await call('GET', '/ha/coach-memory', [...as(HA_A), ['Authorization', 'Bearer gymsid=cookie-u7']])).status, 401);
   assert.equal(internal.calls.length, 0, 'the HA identity path is never asked for a LAN peer');
   assert.equal(fakeApi.calls.every(c => c.headers.authorization === undefined), true, 'only the cookie is forwarded');
+});
+
+test('without Sec-Fetch-Site, a PUT with a foreign Origin is refused; its own host passes', async () => {
+  const { call, gw } = await setup();
+  const host = new URL(gw.url).host;
+  assert.equal((await call('PUT', '/ha/coach-memory/memory', [...as(HA_A), MD, ['Origin', 'https://evil.example']], 'x')).status, 403);
+  assert.equal((await call('PUT', '/ha/coach-memory/memory', [...as(HA_A), MD, ['Origin', `http://${host}`]], 'x')).status, 200);
+});
+
+test("a deleted profile's folder is swept; live and disabled ones stay; a failed lookup removes nothing", async () => {
+  const dir = tmpDir('gw-mem-');
+  for (const id of ['live1', 'off1', 'gone1']) writeAtomic(path.join(dir, id), 'MEMORY.md', id);
+  fs.writeFileSync(path.join(dir, 'stray.txt'), 'not a folder');
+  const users = [{ id: 'live1' }, { id: 'off1', disabled: true }];
+  const quiet = { log() {} };
+  assert.equal(await sweepDeleted({ dir, internal: { users: async () => { throw new Error('down'); } }, log: quiet }), 0);
+  assert.equal(await sweepDeleted({ dir, internal: { users: async () => [] }, log: quiet }), 0, 'an empty answer is not trusted');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['gone1', 'live1', 'off1', 'stray.txt']);
+  assert.equal(await sweepDeleted({ dir, internal: { users: async () => users }, log: quiet }), 1);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['live1', 'off1', 'stray.txt']);
 });

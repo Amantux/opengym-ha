@@ -427,7 +427,11 @@ the same directory (`O_EXCL`, 0600, fsync) then `rename`. Errors are curated str
 
 The page script adds a "Coach memory" button to the Coach chat's header (`.chat .chat-hdr`, before
 its last `.iconbtn`, the ⋯) and opens a sheet with Memory and Persona tabs; it reads upstream
-markup like §6.4, so a moved selector only hides the button. It works under ingress and with direct
+markup like §6.4, so a moved selector only hides the button. The gateway removes the folder of a profile that no
+longer exists (`sweepDeleted`: a minute after start, then hourly; folders are listed before
+`/internal/users` is asked, and a failed or empty answer removes nothing). The persona sits at the
+end of the system side, so the rules before it still share a prefix cache across jobs, but a
+profile with a persona has a system part of its own. It works under ingress and with direct
 access. The Coach's own "remember this" action is not mirrored into MEMORY.md: upstream applies it
 in the browser to the synced state (`coach.profile.notes`), with no server-side point to hook.
 

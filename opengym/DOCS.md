@@ -435,7 +435,9 @@ nothing there you would not send to that provider. Through openGym, only the per
 profile can read or change its documents: other profiles and the openGym admin cannot. Anyone with
 access to the add-on's files can read them (a Home Assistant administrator who opens a backup, or
 someone with access to the host), as with the rest of your training data. They are included in
-Home Assistant backups of the add-on.
+Home Assistant backups of the add-on. Deleting a profile in openGym deletes its documents too, within an hour.
+Withdrawing the Coach's data-sharing agreement or using the Coach's own "forget" does not: to remove
+them, empty both tabs and save.
 
 The editor works from the Home Assistant sidebar and, with direct access (`external_url`), once you
 are signed in to openGym. It is not in the openGym phone apps. Like the Coach button it is added

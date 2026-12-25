@@ -8,6 +8,7 @@ import { loadCalendarLib } from './calendar.js';
 import { createLlmBridge, LLM_PATH } from './llm.js';
 import { loadGymLib } from './gyms.js';
 import { createInternalClient } from './internal.js';
+import { sweepDeleted } from './coach-memory.js';
 import { readAssistantOptions, readCoachOption, resolveOptionsFile } from './options.js';
 import { ensureIntegrationToken } from './token.js';
 
@@ -69,6 +70,10 @@ const llm = createLlmBridge({ enabled: coachOn, key: coach.key, profileFor: hand
 // openGym may still be starting, or have no admin profile yet.
 coach.reconcile();
 setInterval(coach.reconcile, 30_000).unref();
+// A deleted profile's Coach memory goes with it (contract §6.6): soon after start, then hourly.
+const sweepMemory = () => sweepDeleted({ dir: env.COACH_MEMORY_DIR || '', internal }).catch(() => {});
+setTimeout(sweepMemory, 60_000).unref();
+setInterval(sweepMemory, 60 * 60_000).unref();
 
 const handler = createGateway({
   config: {
