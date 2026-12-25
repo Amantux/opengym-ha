@@ -221,7 +221,7 @@ test('real api: the Coach is set up, "Test the Coach" is answered through the br
     const last = (await callApi(apiUrl, 'GET', '/api/coach/status', { token: await internal.session(other.id) })).json;
     assert.ok(!JSON.stringify(last).includes('"errorClass":"provider"'), JSON.stringify(last).slice(0, 300));
   }
-  for (const u of [user, other]) assert.equal(consent.agree(u.id, 'ai_task.stub|stub'), true);
+  for (const u of [user, other]) assert.equal(consent.agree(u.id, 'ai_task.stub|stub'), 'ok');
   for (const u of [other, user]) {
     const at = asked.length;
     const r = await callApi(apiUrl, 'POST', '/api/coach/ask', { token: await internal.session(u.id), body: { text: 'How should I train today?' } });
