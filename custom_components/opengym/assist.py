@@ -26,6 +26,7 @@ debug line). Tool parameters use whatever schema library this Home Assistant's
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -79,7 +80,31 @@ BAD_TOKEN = "openGym rejected Home Assistant's token; reconfigure the openGym in
 BAD_ARGS = "Those arguments were not valid for this tool; nothing was changed."
 BAD_DATE = "The date must be YYYY-MM-DD; nothing was logged."
 BAD_WEIGH_IN = "openGym refused that weigh-in (check the weight, unit and date); nothing was logged."
+BAD_WEIGHT = "The weight must be an ordinary positive number; nothing was logged."
 BUSY = "openGym was saving another change at the same moment; nothing was changed. Try again."
+# What the gateway's statuses mean depends on the route (gateway bodyweight.js
+# and gyms.js), and only the status reaches us, so these say every reason a
+# status can have on that route rather than guessing one.
+PROFILE_GONE = (
+    "openGym has no such profile any more (or it is turned off); nothing was changed."
+)
+WEIGH_IN_NOT_SAVED = (
+    "openGym could not save that weigh-in: either another change was being saved at the "
+    "same moment (try again), or this profile has no openGym data yet (open openGym as "
+    "that person and log anything first). Nothing was logged."
+)
+NO_GYMS = (
+    "openGym has no gyms for this profile (or the profile no longer exists); nothing was "
+    "changed."
+)
+GYM_GONE = (
+    "openGym no longer has that gym (or this profile); nothing was changed. Use list_gyms "
+    "for the current names."
+)
+GYM_NOT_SET = (
+    "openGym did not switch the gym: either another change was being saved at the same "
+    "moment (try again), or more than one gym has that name (use its id from list_gyms)."
+)
 NO_SUMMARY = "openGym has no summary for this profile yet; try again in a minute."
 WHO_IS_IT = "Nothing was done: ask who this is for, then call again with exactly one of these names."
 WHICH_GYM = "Nothing was changed: no single gym has that name. Use one of these."
@@ -185,16 +210,20 @@ async def identify(
     return matches[0]
 
 
-def _write_error(err: OpenGymError) -> AssistError:
+# route -> {status: curated message}; any other status is NOT_RESPONDING.
+_STATUS_MESSAGES: dict[str, dict[int, str]] = {
+    "summary": {},
+    "bodyweight": {400: BAD_WEIGH_IN, 404: PROFILE_GONE, 409: WEIGH_IN_NOT_SAVED},
+    "gyms": {404: NO_GYMS},
+    "gym": {400: BAD_ARGS, 404: GYM_GONE, 409: GYM_NOT_SET},
+}
+
+
+def _write_error(err: OpenGymError, route: str) -> AssistError:
     if isinstance(err, OpenGymAuthError):
         return AssistError(BAD_TOKEN)
-    if isinstance(err, OpenGymResponseError):
-        if err.status == 400:
-            return AssistError(BAD_WEIGH_IN)
-        if err.status == 404:
-            return AssistError(NO_PROFILE)
-        if err.status == 409:
-            return AssistError(BUSY)
+    if isinstance(err, OpenGymResponseError) and err.status in _STATUS_MESSAGES[route]:
+        return AssistError(_STATUS_MESSAGES[route][err.status])
     return AssistError(NOT_RESPONDING)
 
 
@@ -209,7 +238,7 @@ async def _summary(hass, entry, client, profile, args) -> dict[str, Any]:
     try:
         data = await client.async_get_summary()
     except OpenGymError as err:
-        raise _write_error(err) from err
+        raise _write_error(err, "summary") from err
     mine = next(
         (p for p in data["profiles"] if isinstance(p, dict) and p.get("id") == profile["id"]),
         None,
@@ -228,11 +257,13 @@ async def _log_weight(hass, entry, client, profile, args) -> dict[str, Any]:
     else:
         # Home Assistant's today, as opengym.log_body_weight sends it.
         day = dt_util.now().date()
+    if not math.isfinite(args["weight"]):  # "inf" and 1e309 pass the Range check
+        raise AssistError(BAD_WEIGHT)
     payload = {"weight": args["weight"], "unit": args["unit"], "date": day.isoformat()}
     try:
         result = await client.async_log_body_weight(profile["id"], payload)
     except OpenGymError as err:
-        raise _write_error(err) from err
+        raise _write_error(err, "bodyweight") from err
     await entry.runtime_data.async_request_refresh()
     logged = result.get("entry") if isinstance(result.get("entry"), dict) else {}
     return {
@@ -245,7 +276,7 @@ async def _gyms_of(client, profile) -> dict[str, Any]:
     try:
         return await client.async_get_gyms(profile["id"])
     except OpenGymError as err:
-        raise _write_error(err) from err
+        raise _write_error(err, "gyms") from err
 
 
 async def _list_gyms(hass, entry, client, profile, args) -> dict[str, Any]:
@@ -264,7 +295,7 @@ async def _set_gym(hass, entry, client, profile, args) -> dict[str, Any]:
     try:
         result = await client.async_set_gym(profile["id"], gym["id"])
     except OpenGymError as err:
-        raise _write_error(err) from err
+        raise _write_error(err, "gym") from err
     return {"profile_name": _name(profile)} | {
         key: result.get(key) for key in ("changed", "active_gym", "equip_filter_on")
     }
@@ -369,6 +400,10 @@ if SUPPORTED:
                 spoken = None
             if user_id is None and not self._shared:
                 raise AssistError(NO_SPEAKER)
+            # Tool arguments reach us unvalidated: a name that is not text
+            # would otherwise fail the whole conversation turn.
+            if spoken is not None and not isinstance(spoken, str):
+                raise AssistError(BAD_ARGS)
             try:
                 args = self._validate(args)
             except _invalid_types() as err:

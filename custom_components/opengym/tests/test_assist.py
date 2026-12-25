@@ -242,3 +242,37 @@ async def test_shared_signed_in_user_without_profile_refuses(hass, gym, aioclien
     )
     assert err and data == {"error": assist.NO_PROFILE}
     assert _profile_calls(aioclient_mock) == []
+
+
+# --- odd arguments and gateway statuses ---
+
+
+@pytest.mark.parametrize("name", [5, ["Alex"], {"name": "Alex"}])
+async def test_shared_non_text_name_refuses_without_a_call(hass, gym, aioclient_mock, name):
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "get_training_summary", profile=name)
+    assert err and data == {"error": assist.BAD_ARGS}
+    assert aioclient_mock.mock_calls == []
+
+
+@pytest.mark.parametrize("weight", ["inf", 1e309])
+async def test_log_weight_not_finite_refuses(hass, gym, aioclient_mock, weight):
+    err, data = await _call(hass, assist.API_ID, HA_ALEX, "log_body_weight", weight=weight, unit="kg")
+    assert err and data == {"error": assist.BAD_WEIGHT}
+    assert not calls(aioclient_mock, "post", "/bodyweight")
+
+
+@pytest.mark.parametrize(
+    ("route", "status", "message"),
+    [
+        ("bodyweight", 404, assist.PROFILE_GONE),
+        ("bodyweight", 409, assist.WEIGH_IN_NOT_SAVED),
+        ("gym", 404, assist.GYM_GONE),
+        ("gym", 409, assist.GYM_NOT_SET),
+        ("gyms", 404, assist.NO_GYMS),
+        ("summary", 404, assist.NOT_RESPONDING),
+    ],
+)
+def test_gateway_status_maps_to_the_route_s_meaning(route, status, message):
+    from custom_components.opengym.coordinator import OpenGymResponseError
+
+    assert assist._write_error(OpenGymResponseError(status), route).data == {"error": message}
