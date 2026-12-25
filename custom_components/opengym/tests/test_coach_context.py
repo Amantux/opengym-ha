@@ -8,6 +8,7 @@ import types
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from homeassistant.const import ATTR_SUPPORTED_FEATURES
 from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.opengym import llm
@@ -255,10 +256,11 @@ async def test_serve_loop_attaches_only_the_requesting_profiles_readings(hass, a
         PROFILES_URL, json={"profiles": [{"id": ALEX["id"]}, {"id": SAM["id"]}]}
     )
     queue = [
-        {"enabled": True, "request": {"id": "none", "instructions": "Q"}},
-        {"enabled": True, "request": {"id": "sam", "instructions": "Q", "profile": SAM["id"]}},
-        {"enabled": True, "request": {"id": "alex", "instructions": "Q", "profile": ALEX["id"]}},
+        {"enabled": True, "request": {"id": "none", "instructions": "Q", "model": "ai_task.chat"}},
+        {"enabled": True, "request": {"id": "sam", "instructions": "Q", "profile": SAM["id"], "model": "ai_task.chat"}},
+        {"enabled": True, "request": {"id": "alex", "instructions": "Q", "profile": ALEX["id"], "model": "ai_task.chat"}},
     ]
+    hass.states.async_set("ai_task.chat", "unknown", {ATTR_SUPPORTED_FEATURES: 1})
     told: dict[str, str] = {}
     done = asyncio.Event()
 

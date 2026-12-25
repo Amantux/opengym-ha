@@ -74,6 +74,17 @@ def ai_task_entities(hass: HomeAssistant) -> list[str]:
     ]
 
 
+def preferred_entity(hass: HomeAssistant) -> str | None:
+    """The AI Task entity set as preferred under AI tasks (what ``entity_id=None`` uses)."""
+    try:
+        from homeassistant.components.ai_task.const import DATA_PREFERENCES  # noqa: PLC0415
+    except ImportError:  # before 2025.7
+        return None
+    preferences = hass.data.get(DATA_PREFERENCES)
+    entity_id = getattr(preferences, "gen_data_entity_id", None)
+    return entity_id if isinstance(entity_id, str) else None
+
+
 def _one_line(text: str, limit: int) -> str:
     """`text` on one line: no control, format or separator characters but a space."""
     return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:limit]
@@ -180,6 +191,13 @@ async def _answer(
     entry: OpenGymConfigEntry | None = None,
 ) -> None:
     answer: dict[str, Any] = {"id": request.get("id")}
+    # Nothing to run it on (an entity removed, no preferred one set): the add-on tells openGym
+    # this may pass, rather than that the AI refused.
+    target = request.get("model") or preferred_entity(hass)
+    if target not in ai_task_entities(hass):
+        answer.update(error="there is no AI Task entity to use", kind="unavailable")
+        await _post(client, answer)
+        return
     try:
         async with asyncio.timeout(_TASK_TIMEOUT):
             context = (
@@ -189,10 +207,14 @@ async def _answer(
     except HomeAssistantError as err:
         answer["error"] = str(err)[:200]
     except TimeoutError:
-        answer["error"] = "the AI task took too long"
+        answer.update(error="the AI task took too long", kind="timeout")
     except Exception:
         _LOGGER.exception("The AI task for the openGym Coach failed")
         answer["error"] = "the AI task failed; see the Home Assistant log"
+    await _post(client, answer)
+
+
+async def _post(client: OpenGymClient, answer: dict[str, Any]) -> None:
     try:
         await client.async_llm_result(answer)
     except OpenGymError as err:

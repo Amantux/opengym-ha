@@ -30,8 +30,9 @@ async function bridge({ enabled = true, ...opts } = {}, gatewayOpts = {}) {
 }
 const ask = { model: 'default', stream: true, messages: [{ role: 'system', content: 'Rules' }, { role: 'user', content: 'Plan' }] };
 
-test('instructions: the messages, and the wanted shape in words', () => {
-  assert.equal(instructionsFor({ messages: ask.messages }), 'Rules\n\nPlan');
+const SECTIONS = '=== Instructions from openGym ===\nRules\n\n=== Request from openGym ===\nPlan';
+test('instructions: the messages as labelled sections, and the wanted shape in words', () => {
+  assert.equal(instructionsFor({ messages: ask.messages }), SECTIONS);
   const s = instructionsFor({ ...ask, response_format: { type: 'json_schema', json_schema: { schema: { type: 'object' } } } });
   assert.match(s, /JSON Schema:\n\{"type":"object"\}$/);
   assert.match(instructionsFor({ ...ask, response_format: { type: 'json_object' } }), /JSON object only/);
@@ -40,13 +41,13 @@ test('instructions: the messages, and the wanted shape in words', () => {
 
 test('a chat request is handed to the poll and its answer returned', async () => {
   const b = await bridge();
-  assert.equal((await b.models()).status, 409, 'Home Assistant has not asked yet');
+  assert.equal((await b.models()).status, 503, 'Home Assistant has not asked yet: passing, not final');
   assert.deepEqual(await b.poll(), { enabled: true, request: null });
   assert.deepEqual(json(await b.models()).data.map(m => m.id), ['default', 'ai_task.one']);
   const held = b.poll();
   const answer = b.chat(ask);
   const { request: job } = await held;
-  assert.deepEqual([job.model, job.instructions], [null, 'Rules\n\nPlan']);
+  assert.deepEqual([job.model, job.instructions], [null, SECTIONS]);
   assert.equal((await b.result({ id: job.id, text: '{"ok":true}' })).status, 200);
   const res = await answer;
   assert.equal(res.status, 200);
@@ -138,11 +139,17 @@ test('each request carries the profile its handle names; unknown, malformed or f
     assert.equal((await answer).status, 200);
     return job.profile;
   };
+  // openGym could not be asked: a passing failure, and nothing goes to Home Assistant.
+  const failing = async body => {
+    const res = await b.chat(body);
+    assert.equal(res.status, 503);
+    return null;
+  };
   assert.equal(await through(upstreamBody(HANDLE_A)), 'uidA');
   assert.equal(await through(upstreamBody(HANDLE_B)), 'uidB');
   assert.equal(await through(upstreamBody('EEEEEEEEEEEEEEEE')), null, 'no such profile');
   assert.equal(await through(upstreamBody('CCCCCCCCCCCCCCCC')), null, 'not an id');
-  assert.equal(await through(upstreamBody('DDDDDDDDDDDDDDDD')), null, 'openGym could not be asked');
+  assert.equal(await failing(upstreamBody('DDDDDDDDDDDDDDDD')), null, 'openGym could not be asked');
   const before = asked.length;
   assert.equal(await through(ask), null, 'no handle at all');
   assert.equal(asked.length, before, 'and nobody is asked');
