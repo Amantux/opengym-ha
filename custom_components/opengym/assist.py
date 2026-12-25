@@ -682,6 +682,37 @@ if SUPPORTED:
 _KEY = f"{DOMAIN}_assist"
 
 
+def _register(hass: HomeAssistant, api: Any) -> Callable[[], None]:
+    """Register ``api``; return what removes it again.
+
+    Home Assistant before 2025 returns None from ``async_register_api`` and
+    has no public way to remove an API (2024.11 helpers/llm.py: the APIs live
+    in the dict ``_async_get_apis(hass)`` returns, nothing pops them). There
+    the undo removes our own object from that dict when it is still there,
+    and does nothing if this Home Assistant has no such dict; ``_already_ours``
+    then lets the next setup keep the one left registered.
+    """
+    undo = ha_llm.async_register_api(hass, api)
+    if callable(undo):
+        return undo
+    get_apis = getattr(ha_llm, "_async_get_apis", None)
+
+    @callback
+    def unregister() -> None:
+        apis = get_apis(hass) if callable(get_apis) else None
+        if isinstance(apis, dict) and apis.get(api.id) is api:
+            apis.pop(api.id)
+
+    return unregister
+
+
+def _already_ours(hass: HomeAssistant, api_id: str) -> bool:
+    """True when an openGym API with this id is still registered (left by an older setup)."""
+    return any(
+        a.id == api_id and isinstance(a, OpenGymAPI) for a in ha_llm.async_get_apis(hass)
+    )
+
+
 @callback
 def async_setup_assist(hass: HomeAssistant, entry: OpenGymConfigEntry) -> None:
     """Register both APIs with the first loaded entry; drop them with the last."""
@@ -692,15 +723,14 @@ def async_setup_assist(hass: HomeAssistant, entry: OpenGymConfigEntry) -> None:
     if not state["entries"]:
         done: list[Callable[[], None]] = []
         try:
-            done.append(
-                ha_llm.async_register_api(hass, OpenGymAPI(hass=hass, id=API_ID, name=API_NAME))
-            )
-            done.append(
-                ha_llm.async_register_api(
-                    hass,
-                    OpenGymSharedAPI(hass=hass, id=SHARED_API_ID, name=SHARED_API_NAME),
-                )
-            )
+            for api in (
+                OpenGymAPI(hass=hass, id=API_ID, name=API_NAME),
+                OpenGymSharedAPI(hass=hass, id=SHARED_API_ID, name=SHARED_API_NAME),
+            ):
+                # The APIs read the entry at call time, so one an older setup
+                # could not remove still works and is kept as it is.
+                if not _already_ours(hass, api.id):
+                    done.append(_register(hass, api))
         except (HomeAssistantError, TypeError) as err:
             for undo in done:
                 undo()

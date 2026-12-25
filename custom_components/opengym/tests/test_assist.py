@@ -108,6 +108,42 @@ async def test_registered_with_the_entry_and_dropped_on_unload(hass, gym):
     assert assist.API_ID not in ids and assist.SHARED_API_ID not in ids
 
 
+def _register_as_2024_11(hass, api) -> None:
+    """``async_register_api`` as Home Assistant 2024.11 has it: returns None."""
+    apis = ha_llm._async_get_apis(hass)
+    if api.id in apis:
+        raise ha_llm.HomeAssistantError(f"API {api.id} is already registered")
+    apis[api.id] = api
+
+
+@pytest.mark.parametrize("pop_available", [True, False])
+async def test_register_returning_none_unloads_and_sets_up_again(
+    hass, aioclient_mock, monkeypatch, pop_available
+):
+    from homeassistant.config_entries import ConfigEntryState
+
+    monkeypatch.setattr(ha_llm, "async_register_api", _register_as_2024_11)
+    if not pop_available:  # no way at all to remove an API: it stays for the process
+        original = assist._register
+        monkeypatch.setattr(
+            assist, "_register", lambda h, api: (original(h, api), lambda: None)[1]
+        )
+    aioclient_mock.get(PROFILES_URL, json=PROFILES)
+    entry = await setup_entry(hass, aioclient_mock)
+    for _ in range(2):
+        assert entry.state is ConfigEntryState.LOADED
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert entry.state is ConfigEntryState.NOT_LOADED
+        ids = {a.id for a in ha_llm.async_get_apis(hass)}
+        assert (assist.API_ID in ids) is not pop_available
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        ids = {a.id for a in ha_llm.async_get_apis(hass)}
+        assert {assist.API_ID, assist.SHARED_API_ID} <= ids
+    err, data = await _call(hass, assist.API_ID, HA_ALEX, "get_training_summary")
+    assert not err and data["profile_name"] == "Alex"
+
+
 async def test_per_person_tools_take_no_profile(hass, gym):
     api = next(a for a in ha_llm.async_get_apis(hass) if a.id == assist.API_ID)
     for user_id in (HA_ALEX, None):
