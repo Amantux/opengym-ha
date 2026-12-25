@@ -357,7 +357,8 @@ export function createCoachMemory({ dir, internal, apiUrl, log = console, now = 
       }
       if (sub === '/memory/append') return await appendMemory(req, res, pdir);
       if (sub === '/settings') return await putSettings(req, res, pdir);
-      return await putText(req, res, pdir, sub.slice(1));
+      // One of the two document names, never a string taken from the request path.
+      return await putText(req, res, pdir, sub === '/soul' ? 'soul' : 'memory');
     } catch (err) {
       if (err instanceof BodyError) return sendJson(res, err.status, err.body);
       if (err instanceof InternalUnavailable) return refuse(502, ERR.unavailable);
