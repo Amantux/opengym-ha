@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - In the Coach chat, **Save to memory** under a Coach answer keeps it (or the part you selected, cut down to what matters) as a dated note in Coach memory, so you do not have to retype it. Like the rest of memory, it is sent to the AI provider with later Coach requests.
 - The AI Coach can keep longer notes about you and, if you want, coach you by a persona you write. In the Coach chat, tap **Coach memory**: **Memory** holds up to 8,000 characters the Coach always knows (injuries, schedule, equipment, what worked), and **Persona** up to 4,000 characters on how to coach you, used only while you turn it on. Both work with every Coach provider, including Home Assistant's AI, and are sent to that provider with each Coach request. Other profiles and the admin cannot see them in openGym. See the documentation.
