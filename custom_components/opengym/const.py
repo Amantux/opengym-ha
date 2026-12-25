@@ -15,6 +15,13 @@ CONF_ADDON_SLUG = "addon_slug"
 # Entry options: profile id -> the entity ids whose readings go with that
 # profile's Coach requests (llm.py). Empty unless the user picks some.
 CONF_COACH_CONTEXT = "coach_context"
+# Entry options for the shared-device assistant API (assist.py), all keyed by
+# profile id and empty unless the owner sets them: the profiles a shared device
+# may act for by name, voice device id -> the one profile that device acts for,
+# and profile id -> that profile's optional PIN (4 to 8 digits).
+CONF_SHARED_PROFILES = "shared_profiles"
+CONF_SHARED_DEVICES = "shared_devices"
+CONF_SHARED_PINS = "shared_pins"
 
 # The add-on's gateway port: ingress port and the integration's direct port.
 DEFAULT_PORT = 8099

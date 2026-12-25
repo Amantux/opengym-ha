@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -19,14 +20,22 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import DOMAIN as HOMEASSISTANT_DOMAIN
 from homeassistant.core import callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    BooleanSelector,
+    DeviceSelector,
+    DeviceSelectorConfig,
     EntitySelector,
     EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -39,6 +48,9 @@ from .const import (
     CONF_COACH_CONTEXT,
     CONF_HOST,
     CONF_PORT,
+    CONF_SHARED_DEVICES,
+    CONF_SHARED_PINS,
+    CONF_SHARED_PROFILES,
     CONF_TOKEN,
     DEFAULT_PORT,
     DOMAIN,
@@ -291,15 +303,31 @@ class OpenGymConfigFlow(ConfigFlow, domain=DOMAIN):
 CONF_ENTITIES = "entities"
 
 
-class OpenGymOptionsFlow(OptionsFlow):
-    """Pick the entities whose readings go with the Coach requests (llm.py).
+# The shared-device steps' fields (stored under CONF_SHARED_*; see assist.py).
+CONF_PROFILES = "profiles"
+CONF_DEVICE = "device"
+CONF_PROFILE = "profile"
+CONF_UNBIND = "unbind"
+CONF_PIN = "pin"
+CONF_CLEAR_PIN = "clear_pin"
+PIN_PATTERN = re.compile(r"[0-9]{4,8}")
 
-    A Coach request does not say whose it is, so this is offered for the one
-    profile of an openGym that has exactly one, and stored under that profile's
-    id: a later second profile, or another person in its place, gets nothing.
-    """
+
+class OpenGymOptionsFlow(OptionsFlow):
+    """A menu: the AI Coach's Home Assistant context, and shared voice devices."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return self.async_show_menu(step_id="init", menu_options=["coach_context", "shared_devices"])
+
+    async def async_step_coach_context(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick the entities whose readings go with the Coach requests (llm.py).
+
+        A Coach request does not say whose it is, so this is offered for the one
+        profile of an openGym that has exactly one, and stored under that profile's
+        id: a later second profile, or another person in its place, gets nothing.
+        """
         # Not self.config_entry: Home Assistant 2024.11 has no such property.
         entry = self.hass.config_entries.async_get_entry(self.handler)
         if entry is None or CONF_ADDON_SLUG not in entry.data:
@@ -327,7 +355,176 @@ class OpenGymOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(
-            step_id="init",
+            step_id="coach_context",
             data_schema=schema,
             description_placeholders={"profile": str(profile.get("name") or profile_id)},
         )
+
+    # ------------------------------------------------------------------
+    # Shared voice devices (assist.py's "openGym (shared device)" API).
+    # Read by the tools at call time, so a change applies without a reload.
+    # ------------------------------------------------------------------
+    def _shared(self) -> tuple[ConfigEntry, dict[str, str]] | None:
+        """The entry and its current profiles (id -> name), or None if not loaded."""
+        entry = self.hass.config_entries.async_get_entry(self.handler)
+        profiles = getattr(getattr(entry, "runtime_data", None), "data", None)
+        if entry is None or not profiles:
+            return None
+        return entry, {pid: str(p.get("name") or pid) for pid, p in profiles.items()}
+
+    def _device_name(self, device_id: str) -> str:
+        device = dr.async_get(self.hass).async_get(device_id)
+        if device is None:
+            return device_id
+        return device.name_by_user or device.name or device_id
+
+    async def async_step_shared_devices(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if (found := self._shared()) is None:
+            return self.async_abort(reason="not_loaded")
+        entry, names = found
+        options = entry.options
+        allowed = [names[p] for p in options.get(CONF_SHARED_PROFILES) or [] if p in names]
+        bound = [
+            f"{self._device_name(d)}: {names.get(p, '?')}"
+            for d, p in (options.get(CONF_SHARED_DEVICES) or {}).items()
+        ]
+        pins = [names[p] for p in options.get(CONF_SHARED_PINS) or {} if p in names]
+        return self.async_show_menu(
+            step_id="shared_devices",
+            menu_options=["shared_profiles", "shared_bind", "shared_pin"],
+            description_placeholders={
+                "allowed": ", ".join(sorted(allowed)) or "-",
+                "bound": ", ".join(sorted(bound)) or "-",
+                "pins": ", ".join(sorted(pins)) or "-",
+            },
+        )
+
+    async def async_step_shared_profiles(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if (found := self._shared()) is None:
+            return self.async_abort(reason="not_loaded")
+        entry, names = found
+        if user_input is not None:
+            picked = [p for p in user_input.get(CONF_PROFILES, []) if p in names]
+            return self.async_create_entry(data={**entry.options, CONF_SHARED_PROFILES: picked})
+        current = [p for p in entry.options.get(CONF_SHARED_PROFILES) or [] if p in names]
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_PROFILES, default=current): SelectSelector(
+                    SelectSelectorConfig(
+                        options=_profile_options(names),
+                        multiple=True,
+                        mode=SelectSelectorMode.LIST,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(step_id="shared_profiles", data_schema=schema)
+
+    async def async_step_shared_bind(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if (found := self._shared()) is None:
+            return self.async_abort(reason="not_loaded")
+        entry, names = found
+        devices = dict(entry.options.get(CONF_SHARED_DEVICES) or {})
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            device = user_input.get(CONF_DEVICE) or None
+            profile = user_input.get(CONF_PROFILE) or None
+            if (device is None) != (profile is None) or (profile and profile not in names):
+                errors["base"] = "bind_incomplete"
+            else:
+                for gone in user_input.get(CONF_UNBIND, []):
+                    devices.pop(gone, None)
+                if device and profile:
+                    devices[device] = profile
+                return self.async_create_entry(
+                    data={**entry.options, CONF_SHARED_DEVICES: devices}
+                )
+        fields: dict[Any, Any] = {
+            vol.Optional(CONF_DEVICE): DeviceSelector(
+                DeviceSelectorConfig(entity={"domain": "assist_satellite"})
+            ),
+            vol.Optional(CONF_PROFILE): SelectSelector(
+                SelectSelectorConfig(
+                    options=_profile_options(names), mode=SelectSelectorMode.DROPDOWN
+                )
+            ),
+        }
+        if devices:
+            fields[vol.Optional(CONF_UNBIND, default=[])] = SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(
+                            value=d, label=f"{self._device_name(d)}: {names.get(p, '?')}"
+                        )
+                        for d, p in devices.items()
+                    ],
+                    multiple=True,
+                    mode=SelectSelectorMode.LIST,
+                )
+            )
+        return self.async_show_form(
+            step_id="shared_bind", data_schema=vol.Schema(fields), errors=errors
+        )
+
+    async def async_step_shared_pin(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if (found := self._shared()) is None:
+            return self.async_abort(reason="not_loaded")
+        entry, names = found
+        allowed = {
+            p: names[p] for p in entry.options.get(CONF_SHARED_PROFILES) or [] if p in names
+        }
+        if not allowed:
+            return self.async_abort(reason="no_shared_profiles")
+        pins = dict(entry.options.get(CONF_SHARED_PINS) or {})
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            profile = user_input.get(CONF_PROFILE)
+            # Blank means unchanged; clearing is its own explicit switch.
+            pin = str(user_input.get(CONF_PIN) or "").strip()
+            clear = bool(user_input.get(CONF_CLEAR_PIN))
+            if profile not in allowed:
+                errors["base"] = "pick_profile"
+            elif clear and pin:
+                errors["base"] = "pin_and_clear"
+            elif pin and not PIN_PATTERN.fullmatch(pin):
+                errors[CONF_PIN] = "invalid_pin"
+            else:
+                if clear:
+                    pins.pop(profile, None)
+                elif pin:
+                    pins[profile] = pin
+                return self.async_create_entry(data={**entry.options, CONF_SHARED_PINS: pins})
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_PROFILE): SelectSelector(
+                    SelectSelectorConfig(
+                        options=_profile_options(allowed), mode=SelectSelectorMode.DROPDOWN
+                    )
+                ),
+                vol.Optional(CONF_PIN): _TOKEN_SELECTOR,
+                vol.Optional(CONF_CLEAR_PIN, default=False): BooleanSelector(),
+            }
+        )
+        # Never suggest the submitted values back: the form would carry the PIN.
+        with_pin = sorted(allowed[p] for p in pins if p in allowed)
+        return self.async_show_form(
+            step_id="shared_pin",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"pins": ", ".join(with_pin) or "-"},
+        )
+
+
+def _profile_options(names: Mapping[str, str]) -> list[SelectOptionDict]:
+    return [
+        SelectOptionDict(value=pid, label=name)
+        for pid, name in sorted(names.items(), key=lambda item: item[1].casefold())
+    ]

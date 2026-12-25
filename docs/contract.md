@@ -588,9 +588,21 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
     (or two), or a profile list without `ha_user_id` (old add-on) → refuse. No `profile` argument;
     one the model sends anyway is dropped unread.
   - `opengym_shared` ("openGym (shared device)"): with a user id, exactly the rule above and any
-    `profile` is ignored. Without one, every tool requires `profile`, matched case-insensitively
-    and exactly (whitespace trimmed) against enabled profile names; zero or several matches →
-    `{"error", "needs_clarification": true, "candidates": [names]}` and nothing else is called.
+    `profile`, `pin` or device binding is ignored (a `system_generated` HA user → its own refusal
+    before any request). Without one, read from the entry's options at call time (no reload):
+    1. `llm_context.device_id` in `shared_devices` (`{device_id: profile_id}`) → that profile
+       only, no `profile`/`pin` parameters offered or read, no PIN; bound profile not enabled →
+       refuse.
+    2. Else `shared_profiles` (`[profile_id]`, default empty) empty → refuse before any request.
+       Every tool requires `profile`, matched case-insensitively and exactly (whitespace
+       trimmed) against the **allowed** enabled profiles' names only; zero or several matches →
+       `{"error", "needs_clarification": true, "candidates": [allowed names]}` and nothing else
+       is called. A name or `pin` that is not a string → refuse.
+    3. `shared_pins` (`{profile_id: "4-8 digits"}`) has the match → `pin` must equal it
+       (`hmac.compare_digest`) on every tool, reads included; missing / wrong → refuse after only
+       the profile lookup. 5 wrong for one profile (any device) → every PIN for it refused for 10
+       min (in memory; a right PIN resets the count). PINs are never logged or returned, and are
+       redacted from diagnostics.
 - `opengym.get_gyms` (`SupportsResponse.ONLY`; `profile` optional = all) returns `{"profiles":
   [{profile_id, profile_name, unit, active_gym_id, equip_filter_on, gyms}]}`, asked live.
   `opengym.set_gym` (`OPTIONAL`; `gym` id or name; `profile` may be omitted when there is exactly

@@ -9,9 +9,20 @@ Two LLM APIs, each a separate choice the owner makes for a conversation agent:
   profile. No tool takes a profile.
 - ``opengym_shared`` ("openGym (shared device)"): the same tools for a voice
   device nobody is signed in on. A signed-in speaker is still mapped exactly as
-  above and any name the model passes is ignored; only without a user id do the
-  tools take a ``profile`` name, matched exactly (case-insensitive) and
-  uniquely among enabled profiles, never guessed.
+  above and any name, PIN or device binding is ignored. Without a user id, in
+  this order (all read from the entry's options at call time, so a change in
+  the options flow applies at once):
+
+  1. A device the owner tied to one profile (``llm_context.device_id`` in
+     ``CONF_SHARED_DEVICES``) acts for that profile only; a spoken name is
+     ignored and no PIN is asked.
+  2. Otherwise the tools take a ``profile`` name, matched exactly
+     (case-insensitive) and uniquely among the enabled profiles the owner
+     allowed (``CONF_SHARED_PROFILES``; none by default, and then every call
+     refuses). Candidate lists name allowed profiles only.
+  3. A profile with a PIN (``CONF_SHARED_PINS``) also needs the matching
+     ``pin`` on every call, reads included; 5 wrong PINs lock that profile's
+     PIN for 10 minutes (in memory, across devices).
 
 The tools are thin wrappers over the gateway routes the services use; nothing
 here deletes or edits routines. Every error the model sees is one of the
@@ -25,9 +36,11 @@ debug line). Tool parameters use whatever schema library this Home Assistant's
 
 from __future__ import annotations
 
+import hmac
 import logging
 import math
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import voluptuous as vol
@@ -36,7 +49,14 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, UNIT_KG, UNIT_LB
+from .const import (
+    CONF_SHARED_DEVICES,
+    CONF_SHARED_PINS,
+    CONF_SHARED_PROFILES,
+    DOMAIN,
+    UNIT_KG,
+    UNIT_LB,
+)
 from .coordinator import (
     OpenGymAuthError,
     OpenGymClient,
@@ -62,6 +82,9 @@ API_NAME = "openGym"
 SHARED_API_ID = f"{DOMAIN}_shared"
 SHARED_API_NAME = "openGym (shared device)"
 ATTR_PROFILE = "profile"
+ATTR_PIN = "pin"
+PIN_ATTEMPTS = 5
+PIN_LOCKOUT = timedelta(minutes=10)
 
 # Curated messages: the only error text a model ever gets from these tools.
 NO_SPEAKER = (
@@ -107,6 +130,31 @@ GYM_NOT_SET = (
 )
 NO_SUMMARY = "openGym has no summary for this profile yet; try again in a minute."
 WHO_IS_IT = "Nothing was done: ask who this is for, then call again with exactly one of these names."
+_WHERE = (
+    "Settings > Devices & services > openGym > Configure > Shared voice devices"
+)
+NONE_ALLOWED = (
+    "openGym is not set up for use from a shared device, so nothing was done. The owner can "
+    f"allow profiles, or tie this device to one person, in Home Assistant: {_WHERE}."
+)
+BOUND_GONE = (
+    "This device is tied to an openGym profile that no longer exists or is turned off, so "
+    f"nothing was done. The owner can change that in Home Assistant: {_WHERE}."
+)
+PIN_NEEDED = (
+    "Nothing was done: this person's openGym needs their PIN. Ask them for it, then call "
+    "again with it as `pin`. Do not say the PIN back."
+)
+WRONG_PIN = "Nothing was done: that PIN is not right. The person can try again."
+PIN_LOCKED = (
+    "Nothing was done: too many wrong PINs for this person, so openGym does not accept a "
+    "PIN for them for the next 10 minutes."
+)
+SYSTEM_USER = (
+    "This request came from a Home Assistant service account (for example Home Assistant "
+    "Cloud, for Alexa or Google Assistant), not a person, so openGym did nothing. Use a Home "
+    "Assistant voice device or the Home Assistant app instead."
+)
 WHICH_GYM = "Nothing was changed: no single gym has that name. Use one of these."
 
 PROMPT = (
@@ -123,7 +171,14 @@ SHARED_PROMPT = (
     "know who is speaking. Before any openGym tool call, ask \"Who is this for?\" unless the "
     "person has said their name in this conversation. Never guess a name and never reuse one "
     "from an earlier, different request. Pass the name as `profile`. When confirming a change, "
-    "say the name back (\"Logged 80.2 kg for Alex\")."
+    "say the name back (\"Logged 80.2 kg for Alex\"). If a tool says a PIN is needed, ask the "
+    "person for their openGym PIN and pass it as `pin` on each openGym call for this request. "
+    "Never say a PIN back, never write it in a reply, and never reuse it for a later request."
+)
+SHARED_PROMPT_BOUND = (
+    "openGym is this home's workout tracker. This device is set up for one person's openGym, "
+    "so its tools act only for that profile; do not ask who it is for. When confirming a "
+    "change, say back the profile name from the tool result."
 )
 
 
@@ -177,16 +232,85 @@ def speaker_user_id(llm_context: Any) -> str | None:
     return user_id if isinstance(user_id, str) and user_id else None
 
 
+def device_id_of(llm_context: Any) -> str | None:
+    """The voice device behind the request (an assist satellite's device), or None."""
+    device_id = getattr(llm_context, "device_id", None)
+    return device_id if isinstance(device_id, str) and device_id else None
+
+
+def _shared_options(
+    entry: OpenGymConfigEntry,
+) -> tuple[set[str], dict[str, str], dict[str, str]]:
+    """(allowed profile ids, device id -> profile id, profile id -> PIN), read now."""
+    options = entry.options
+    allowed = {p for p in options.get(CONF_SHARED_PROFILES) or [] if isinstance(p, str)}
+    devices = {
+        d: p
+        for d, p in (options.get(CONF_SHARED_DEVICES) or {}).items()
+        if isinstance(d, str) and isinstance(p, str)
+    }
+    pins = {
+        p: pin
+        for p, pin in (options.get(CONF_SHARED_PINS) or {}).items()
+        if isinstance(p, str) and isinstance(pin, str) and pin
+    }
+    return allowed, devices, pins
+
+
+def _check_pin(hass: HomeAssistant, profile_id: str, expected: str, given: str | None) -> None:
+    """Refuse unless ``given`` is the profile's PIN and the profile is not locked out.
+
+    Failures count per profile (not per device, so moving to another speaker
+    does not reset them) and live in memory only. The PIN itself is never
+    logged, stored here, or put in a result.
+    """
+    attempts: dict[str, dict[str, Any]] = hass.data.setdefault(f"{DOMAIN}_assist_pins", {})
+    now = dt_util.utcnow()
+    record = attempts.get(profile_id)
+    if record is not None and record["until"] is not None:
+        if now < record["until"]:
+            raise AssistError(PIN_LOCKED)
+        attempts.pop(profile_id)  # the lockout is over: a fresh count
+        record = None
+    given = (given or "").strip()
+    if not given:
+        raise AssistError(PIN_NEEDED)
+    if hmac.compare_digest(given.encode(), expected.encode()):
+        attempts.pop(profile_id, None)
+        return
+    fails = (record["fails"] if record else 0) + 1
+    locked = fails >= PIN_ATTEMPTS
+    attempts[profile_id] = {"fails": fails, "until": now + PIN_LOCKOUT if locked else None}
+    raise AssistError(PIN_LOCKED if locked else WRONG_PIN)
+
+
 async def identify(
-    client: OpenGymClient, user_id: str | None, spoken: str | None, *, shared: bool
+    hass: HomeAssistant,
+    entry: OpenGymConfigEntry,
+    client: OpenGymClient,
+    user_id: str | None,
+    *,
+    shared: bool,
+    spoken: str | None = None,
+    pin: str | None = None,
+    device_id: str | None = None,
 ) -> dict[str, Any]:
     """The one profile a tool call may act for, or AssistError.
 
-    A user id decides alone, in both APIs. ``spoken`` (the model's ``profile``)
-    is read only by the shared API and only when there is no user id.
+    A user id decides alone, in both APIs. ``device_id``, ``spoken`` (the
+    model's ``profile``) and ``pin`` are read only by the shared API and only
+    when there is no user id.
     """
     if user_id is None and not shared:
         raise AssistError(NO_SPEAKER)
+    if user_id is not None and shared:
+        user = await hass.auth.async_get_user(user_id)
+        if user is not None and user.system_generated:
+            raise AssistError(SYSTEM_USER)
+    allowed, devices, pins = _shared_options(entry)
+    bound = devices.get(device_id) if user_id is None and device_id else None
+    if user_id is None and bound is None and not allowed:
+        raise AssistError(NONE_ALLOWED)
     try:
         profiles = [p for p in await client.async_get_profiles() if isinstance(p, dict)]
     except OpenGymAuthError as err:
@@ -200,14 +324,28 @@ async def identify(
         if len(mine) != 1:
             raise AssistError(NO_PROFILE)
         return mine[0]
-    names = sorted(str(p["name"]) for p in profiles if p.get("name"))
+    if bound is not None:
+        # The device decides; a spoken name is never read, so it cannot widen this.
+        mine = [p for p in profiles if p.get("id") == bound]
+        if len(mine) != 1:
+            raise AssistError(BOUND_GONE)
+        return mine[0]
+    offered = [p for p in profiles if p.get("id") in allowed]
+    if not offered:
+        raise AssistError(NONE_ALLOWED)
+    # Only allowed profiles are matched and named, so a refusal never reveals
+    # (or confirms) the name of a profile the owner did not allow.
+    names = sorted(str(p["name"]) for p in offered if p.get("name"))
     wanted = (spoken or "").strip().casefold()
     matches = [
-        p for p in profiles if wanted and str(p.get("name") or "").strip().casefold() == wanted
+        p for p in offered if wanted and str(p.get("name") or "").strip().casefold() == wanted
     ]
     if len(matches) != 1:
         raise AssistError(WHO_IS_IT, needs_clarification=True, candidates=names)
-    return matches[0]
+    profile = matches[0]
+    if expected := pins.get(profile["id"]):
+        _check_pin(hass, profile["id"], expected, pin)
+    return profile
 
 
 # route -> {status: curated message}; any other status is NOT_RESPONDING.
@@ -372,6 +510,12 @@ if SUPPORTED:
                         description="The name of the person this is for, as they told you",
                     )
                 ] = str
+                fields[
+                    schemas.Optional(
+                        ATTR_PIN,
+                        description="Their openGym PIN, only once a tool has asked for it",
+                    )
+                ] = str
             self.name = name
             self.description = description
             self.parameters = schemas.Schema(fields)
@@ -396,20 +540,31 @@ if SUPPORTED:
             # Read only on a shared device with nobody signed in; otherwise
             # dropped unread, so a model can never point a tool elsewhere.
             spoken = args.pop(ATTR_PROFILE, None)
+            pin = args.pop(ATTR_PIN, None)
+            device_id = device_id_of(llm_context)
             if not self._shared or user_id is not None:
-                spoken = None
+                spoken = pin = device_id = None
             if user_id is None and not self._shared:
                 raise AssistError(NO_SPEAKER)
-            # Tool arguments reach us unvalidated: a name that is not text
-            # would otherwise fail the whole conversation turn.
-            if spoken is not None and not isinstance(spoken, str):
+            # Tool arguments reach us unvalidated: a name or PIN that is not
+            # text would otherwise fail the whole conversation turn.
+            if any(v is not None and not isinstance(v, str) for v in (spoken, pin)):
                 raise AssistError(BAD_ARGS)
             try:
                 args = self._validate(args)
             except _invalid_types() as err:
                 raise AssistError(BAD_ARGS) from err
             entry, client = _client(hass)
-            profile = await identify(client, user_id, spoken, shared=self._shared)
+            profile = await identify(
+                hass,
+                entry,
+                client,
+                user_id,
+                shared=self._shared,
+                spoken=spoken,
+                pin=pin,
+                device_id=device_id,
+            )
             return await self._body(hass, entry, client, profile, args)
 
     class OpenGymAPI(ha_llm.API):
@@ -419,11 +574,22 @@ if SUPPORTED:
 
         async def async_get_api_instance(self, llm_context: Any) -> Any:
             signed_in = speaker_user_id(llm_context) is not None
-            asks_name = self.SHARED and not signed_in
+            bound = False
+            if self.SHARED and not signed_in and (device_id := device_id_of(llm_context)):
+                try:
+                    entry, _ = _client(self.hass)
+                except AssistError:
+                    pass  # the tools refuse on their own
+                else:
+                    bound = device_id in _shared_options(entry)[1]
+            # Only what the prompt and parameters offer; every call re-checks.
+            asks_name = self.SHARED and not signed_in and not bound
             if not self.SHARED:
                 prompt = PROMPT
+            elif signed_in:
+                prompt = SHARED_PROMPT_SIGNED_IN
             else:
-                prompt = SHARED_PROMPT_SIGNED_IN if signed_in else SHARED_PROMPT
+                prompt = SHARED_PROMPT_BOUND if bound else SHARED_PROMPT
             tools = [
                 OpenGymTool(*spec, shared=self.SHARED, asks_name=asks_name) for spec in _TOOLS
             ]

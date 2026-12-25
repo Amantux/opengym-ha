@@ -134,9 +134,18 @@ async def test_ai_task_gets_the_block_and_no_tools(hass):
     assert "llm_api" not in second
 
 
+async def _coach_step(hass, entry):
+    """Open the options and pick the Coach entry of its menu."""
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    return await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "coach_context"}
+    )
+
+
 async def test_options_flow(hass, aioclient_mock):
     entry = await _entry(hass, aioclient_mock, [ALEX], None)
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _coach_step(hass, entry)
     assert result["type"] is FlowResultType.FORM
     assert result["description_placeholders"] == {"profile": "Alex"}
     result = await hass.config_entries.options.async_configure(
@@ -145,13 +154,13 @@ async def test_options_flow(hass, aioclient_mock):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[CONF_COACH_CONTEXT] == {ALEX["id"]: ["sensor.sleep"]}
     # Emptying the list removes the profile's picks.
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _coach_step(hass, entry)
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"entities": []})
     assert entry.options[CONF_COACH_CONTEXT] == {}
 
 
 async def test_options_flow_refuses_several_profiles(hass, aioclient_mock):
     entry = await _entry(hass, aioclient_mock, [ALEX, SAM], None)
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _coach_step(hass, entry)
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "several_profiles"
