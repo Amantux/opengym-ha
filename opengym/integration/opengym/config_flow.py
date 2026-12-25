@@ -1,4 +1,4 @@
-"""Config flow: Supervisor discovery (+ confirm), manual setup, and reauth."""
+"""Config flow: Supervisor discovery (+ confirm), manual setup, reauth; options."""
 
 from __future__ import annotations
 
@@ -15,12 +15,15 @@ from homeassistant.config_entries import (
     ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
+    OptionsFlow,
 )
 from homeassistant.core import DOMAIN as HOMEASSISTANT_DOMAIN
 from homeassistant.core import callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -33,6 +36,7 @@ from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 from .const import (
     ADDON_UNIQUE_ID,
     CONF_ADDON_SLUG,
+    CONF_COACH_CONTEXT,
     CONF_HOST,
     CONF_PORT,
     CONF_TOKEN,
@@ -68,6 +72,11 @@ class OpenGymConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set up openGym from the add-on's discovery or by hand."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return OpenGymOptionsFlow()
 
     def __init__(self) -> None:
         self._discovered: dict[str, Any] | None = None
@@ -275,4 +284,50 @@ class OpenGymConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=REAUTH_SCHEMA,
             errors=errors,
             description_placeholders={"host": f"{entry.data[CONF_HOST]}:{entry.data[CONF_PORT]}"},
+        )
+
+
+# The options form's field; stored as {profile id: [entity ids]} under CONF_COACH_CONTEXT.
+CONF_ENTITIES = "entities"
+
+
+class OpenGymOptionsFlow(OptionsFlow):
+    """Pick the entities whose readings go with the Coach requests (llm.py).
+
+    A Coach request does not say whose it is, so this is offered for the one
+    profile of an openGym that has exactly one, and stored under that profile's
+    id: a later second profile, or another person in its place, gets nothing.
+    """
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        # Not self.config_entry: Home Assistant 2024.11 has no such property.
+        entry = self.hass.config_entries.async_get_entry(self.handler)
+        if entry is None or CONF_ADDON_SLUG not in entry.data:
+            return self.async_abort(reason="coach_not_here")
+        coordinator = getattr(entry, "runtime_data", None)
+        profiles = getattr(coordinator, "data", None)
+        if not profiles:
+            return self.async_abort(reason="not_loaded")
+        if len(profiles) != 1:
+            return self.async_abort(reason="several_profiles")
+        ((profile_id, profile),) = profiles.items()
+        stored = dict(entry.options.get(CONF_COACH_CONTEXT) or {})
+        if user_input is not None:
+            picked = [e for e in user_input.get(CONF_ENTITIES, []) if isinstance(e, str)]
+            if picked:
+                stored[profile_id] = picked
+            else:
+                stored.pop(profile_id, None)
+            return self.async_create_entry(data={**entry.options, CONF_COACH_CONTEXT: stored})
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_ENTITIES, default=list(stored.get(profile_id, []))): (
+                    EntitySelector(EntitySelectorConfig(multiple=True))
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=schema,
+            description_placeholders={"profile": str(profile.get("name") or profile_id)},
         )
