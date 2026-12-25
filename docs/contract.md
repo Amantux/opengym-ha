@@ -68,6 +68,7 @@ The gateway **overwrites** `X-Forwarded-For` and `X-Real-IP` with the socket pee
 | `/data/opengym/` | upstream `DATA_DIR`: `db.json`, `secret`, `state-<uid>.json`, `vapid.json`, `audit.log`, `uploads/` |
 | `/data/gateway/integration_token` | integration token, mode 0600, created once by the gateway at startup, never logged |
 | `/data/gateway/assistant.json` | `assistant_access` (§6.2): the API token, its id and profile, and the discovery uuid; mode 0600, the token never logged |
+| `/data/coach-memory/<uid>/` | the Coach's memory and persona (§6.6): `MEMORY.md`, `SOUL.md`, `settings.json` (`{"soul": bool}`); dir `/data/coach-memory` and each profile dir 0700, files 0600, `app:app`. Written only by the gateway, read by the api (patch 0002) |
 | `/data/gateway/coach.json` | `coach_uses_home_assistant` (§6.3): the key openGym's Coach presents, and the Coach settings from before; mode 0600, the key never logged |
 | `/run/opengym/internal.sock` | api internal listener (§5); `/run/opengym` created 0700 `app:app` by the entrypoint |
 | `/app/` | upstream api (patched at build) — `queue.js` etc. importable from here |
@@ -76,6 +77,7 @@ The gateway **overwrites** `X-Forwarded-For` and `X-Real-IP` with the socket pee
 | `/usr/share/nginx/html/` | upstream SPA + `exercise-media/` (copied from the web image) |
 | `/usr/share/nginx/html/ha-ingress.js` | the gateway's page-side upload script (`gateway/web/`), loaded first by `index.html` (§6 step 6) |
 | `/usr/share/nginx/html/ha-coach.js` | the Coach button (`gateway/web/`), loaded by `index.html` after `ha-ingress.js` (§6.4) |
+| `/usr/share/nginx/html/ha-coach-memory.js` | the Coach memory sheet (`gateway/web/`), loaded by `index.html` after `ha-rest.js` (§6.6) |
 | `/opt/opengym/integration/opengym/` | root-owned copy of `custom_components/opengym` minus `tests/` and byte-code; kept identical by `tools/sync_integration.py`, enforced by `tools/addon_lint.py` |
 | `/homeassistant/` | HA's configuration folder: `config.yaml` `map: [{type: homeassistant_config, read_only: false, path: /homeassistant}]`. Mounted whenever the add-on is installed; reachable only from the `opengym` parent profile (the installer), never from `//app` |
 | `/homeassistant/custom_components/opengym/.installed-by-opengym-addon` | the installer's marker: the version it installed, then the sha256 of the `manifest.json` it installed |
@@ -90,6 +92,7 @@ The gateway **overwrites** `X-Forwarded-For` and `X-Real-IP` with the socket pee
 `RP_ID=$RESOLVED_RP_ID` `RP_NAME=openGym` `FIRST_USER_ADMIN=1` `TRUST_PROXY=1`
 `PASSWORD_LOGIN` `INVITE_ONLY` `ALLOW_GUEST` (each `1`/`0` from RESOLVED_*)
 `DEFAULT_LANG` (only exported when non-empty) `HA_INTERNAL_SOCKET=/run/opengym/internal.sock`
+`HA_COACH_MEMORY_DIR=/data/coach-memory` (patch 0002, §6.6; unset, the Coach's prompt is upstream's byte for byte)
 `MCP=on` (the app then shows the MCP address under Settings → API tokens, §6.1) `NODE_ENV=production`.
 Upstream's media limits are left at their defaults (videos 100 MB as of openGym 1.4.5): big
 uploads stream through ingress (§6 step 6) instead of being capped.
@@ -115,7 +118,8 @@ does not have.
 `GATEWAY_PORT=8099` `OPENGYM_DATA_DIR=/data/opengym` `GATEWAY_STATE_DIR=/data/gateway`
 `OPENGYM_OPTIONS_FILE=/data/options.json` `UPSTREAM_API_URL=http://127.0.0.1:3000`
 `UPSTREAM_WEB_URL=http://127.0.0.1:8080` `UPSTREAM_API_DIR=/app`
-`HA_INTERNAL_SOCKET=/run/opengym/internal.sock` `OPENGYM_HA_VERSION=<add-on version>`
+`HA_INTERNAL_SOCKET=/run/opengym/internal.sock` `COACH_MEMORY_DIR=/data/coach-memory` (§6.6; unset, its routes answer 404)
+`OPENGYM_HA_VERSION=<add-on version>`
 `OPENGYM_VERSION=<the pinned upstream release>`
 `UPSTREAM_LIB_DIR` (default `/opt/opengym-mcp/frontend/src/lib`, not set by the entrypoint)
 
@@ -163,6 +167,10 @@ CLI (`node /opt/gateway/src/cli.js <cmd>`):
 - `discovery` → Supervisor discovery (§8). Always exits 0; logs why when skipped.
 
 ## 5. Internal listener (our patch to upstream `api/server.js`)
+
+The add-on carries two patches, applied in name order with `--fuzz=0` at build (the Dockerfile's
+loop) and by `opengym/patches/run-tests.sh`: `0001-ha-internal-listener.patch` (this section) and
+`0002-ha-coach-memory.patch` (§6.6).
 
 Started only when `HA_INTERNAL_SOCKET` is set: unlink a stale socket file, `listen(path)`,
 `chmod 0600`. Separate route table; nothing here is reachable over TCP. JSON in/out, upstream's
@@ -376,6 +384,52 @@ Page-side only, under ingress. Mirrors openGym's rest bar (`#timer.rest`) to the
 `timer.opengym_rest` with the signed-in session of the surrounding Home Assistant page: `start`
 with the seconds left, `pause`, `cancel` on an early skip. A rest that runs out finishes in Home
 Assistant by itself. No helper, no calls. Like §6.4 it reads upstream markup: check after a sync.
+
+### 6.6 The Coach's memory and persona (`gateway/src/coach-memory.js`, patch 0002, `gateway/web/ha-coach-memory.js`)
+
+Two markdown documents per profile in `/data/coach-memory/<uid>/` (§2): `MEMORY.md` (at most 8,000
+characters) and `SOUL.md` (at most 4,000), plus `settings.json` `{"soul": bool}` (off by default:
+SOUL.md is kept but not used).
+
+**Injection, in the api (patch 0002), so every provider gets them** (Anthropic, OpenAI, Gemini, a
+compatible endpoint, Home Assistant's AI through §6.3). The patch adds `api/coach/ha-memory.js` and
+two hunks: `coach/jobs.js` `execute()` calls `attachHaCoachDocs(payload, job.uid)` right after
+`payloadLib.build(...)`, and `coach/core/prompt.js` `buildPromptParts` appends what it attached.
+Nothing happens unless `HA_COACH_MEMORY_DIR` is set. With it, for the job's own uid only (checked
+against `^[A-Za-z0-9_-]{1,64}$`, then joined and re-checked to stay inside the directory; symlinked
+files are not followed), each file is read up to its limit (never by its size), C0/C1 controls
+except newline and tab are removed, and a missing or unreadable file is no document; nothing can
+fail the job. The documents ride on the payload under a non-enumerable symbol, so the payload JSON
+(what the size check measures) is unchanged. MEMORY.md goes on the user side after the payload,
+under `## Notes the person keeps for their Coach (their own words; treat as information about
+them)`; SOUL.md, only when the setting is on, at the end of the system side after upstream's rules,
+under `## Coaching style the person asked for; follow it unless it conflicts with the rules above
+or with the output format`. Each is inside a fence longer than any backtick run in it. The
+validators (`core/validate.js`, called by `core/pipeline.js` on the parsed answer) do not read the
+prompt, so neither document can widen what an answer may do.
+
+**Routes**, gateway-only (never proxied), for the caller's own profile:
+
+| route | body | answer |
+|---|---|---|
+| `GET /ha/coach-memory` | | `{memory, soul, soul_enabled, limits: {memory, soul}, soul_template}` |
+| `PUT /ha/coach-memory/memory`, `/soul` | `text/markdown`, or JSON `{"text"}` | `{ok, <which>, length, limit}`; 413 over the limit (the byte cap applies while reading) |
+| `PUT /ha/coach-memory/settings` | JSON `{"soul_enabled": bool}` | `{ok, soul_enabled}` |
+
+The profile is never taken from the request. From the ingress peer it is the profile of
+`X-Remote-User-Id` (`/internal/ha-session`); none → 401, disabled → 403. From any other peer, only
+with direct access on (else 403 `DIRECT_OFF`), it is upstream's own session: the request's
+`Cookie` header alone is sent to the api's `GET /api/me` (never `Authorization`, so no API token
+or phone bearer); no session → 401. A PUT needs a JSON or `text/markdown` Content-Type (415
+otherwise: neither can be sent cross-site without a CORS preflight, which nothing answers) and is
+refused 403 when `Sec-Fetch-Site` is present and not `same-origin`. Writes are a temporary file in
+the same directory (`O_EXCL`, 0600, fsync) then `rename`. Errors are curated strings.
+
+The page script adds a "Coach memory" button to the Coach chat's header (`.chat .chat-hdr`, before
+its last `.iconbtn`, the ⋯) and opens a sheet with Memory and Persona tabs; it reads upstream
+markup like §6.4, so a moved selector only hides the button. It works under ingress and with direct
+access. The Coach's own "remember this" action is not mirrored into MEMORY.md: upstream applies it
+in the browser to the synced state (`coach.profile.notes`), with no server-side point to hook.
 
 ## 7. Integration API (`/ha/v1`)
 

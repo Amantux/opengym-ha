@@ -409,6 +409,39 @@ Coach is set up, unless you switched the AI Coach off in **Settings → Modules*
   update it might only open the chat, or not show: openGym's own Coach button and menu entry are
   always there.
 
+### Coach memory and persona
+
+Each person can give the Coach longer notes to keep, and, if they want, a persona to coach them by.
+In the Coach chat, tap the **Coach memory** button in the header (beside ⋯):
+
+- **Memory** (`MEMORY.md`, up to 8,000 characters): what the Coach should always know about you.
+  For example "left shoulder impingement since 2024; no overhead pressing above 40 kg", "I travel
+  every other week, hotel gym only", or "that deload felt too easy". Markdown is fine. This is
+  separate from openGym's own Coach profile and its "Remember this" notes, which stay as they are
+  (and are still limited to 600 characters); the add-on does not copy those into the memory.
+- **Persona** (`SOUL.md`, up to 4,000 characters): how the Coach should coach you: tone,
+  priorities, how hard to push, what never to suggest. It is used only while **Use a persona
+  (SOUL.md)** is on; it is off at first, and turning it off keeps the text. The first time you turn
+  it on with nothing written, a short starter persona is filled in to edit before you save.
+
+openGym's own rules come first: the persona is followed only where it does not conflict with them,
+and whatever it says, every Coach answer is still checked by openGym before you can apply it (an
+unknown exercise, an impossible plan or a change openGym does not allow is still refused).
+
+**Privacy.** Both documents are sent, with every Coach request of that profile, to whichever AI
+provider the Coach uses (Anthropic, OpenAI, Gemini, a compatible endpoint, or Home Assistant's AI
+and the AI Task entity it uses), together with the training data the Coach already gets. Write
+nothing there you would not send to that provider. Through openGym, only the person signed in to a
+profile can read or change its documents: other profiles and the openGym admin cannot. Anyone with
+access to the add-on's files can read them (a Home Assistant administrator who opens a backup, or
+someone with access to the host), as with the rest of your training data. They are included in
+Home Assistant backups of the add-on.
+
+The editor works from the Home Assistant sidebar and, with direct access (`external_url`), once you
+are signed in to openGym. It is not in the openGym phone apps. Like the Coach button it is added
+by the add-on, in English, and after an openGym update it might not show until the add-on catches
+up; your documents are kept.
+
 ### Use Home Assistant's AI
 
 Turn on **AI Coach uses Home Assistant** (`coach_uses_home_assistant`) and restart the add-on. The
@@ -630,6 +663,8 @@ include:
   (sign-in times), the AI Coach settings, and photos and videos of your own exercises
   (`uploads/`, usually the largest part).
 - `/data/gateway`: the token the Home Assistant integration uses, and, with `assistant_access`, the assistant's token; with `coach_uses_home_assistant`, the Coach's key.
+- `/data/coach-memory`: each profile's Coach memory and persona (`MEMORY.md`, `SOUL.md`) and
+  whether the persona is on.
 
 Backups are taken while openGym keeps running. A backup holds everyone's training data and
 sign-in history, so keep it somewhere you trust. Each person can also export their own data from
@@ -656,7 +691,7 @@ openGym: **Settings → Data & backup**.
 ## Licence
 
 - openGym is free software by Duarte Santos, licensed under the AGPL-3.0. Its source is at
-  <https://github.com/DuarteSantos8/openGym>. This add-on (its packaging, the small patch it
+  <https://github.com/DuarteSantos8/openGym>. This add-on (its packaging, the small patches it
   applies to openGym, the sign-in gateway and the Home Assistant integration) is AGPL-3.0 as
   well: <https://github.com/Amantux/opengym-ha>.
 - The exercise photos and animations are **not** covered by the AGPL. They are licensed to

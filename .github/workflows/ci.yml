@@ -554,7 +554,7 @@ jobs:
 
           ${jobs}
 
-          The usual cause is the patch (\`opengym/patches/\`) no longer applying to upstream's \`api/server.js\`, or upstream changing something the gateway relies on. Fix it on main: any change on main makes the next Upstream sync run try ${version} again, and this issue closes itself once main pins it. A fix that has to pin ${version} by hand works too.
+          The usual cause is a patch (\`opengym/patches/\`) no longer applying to upstream's \`api/\`, or upstream changing something the gateway relies on. Fix it on main: any change on main makes the next Upstream sync run try ${version} again, and this issue closes itself once main pins it. A fix that has to pin ${version} by hand works too.
           EOF
             )
           fi
