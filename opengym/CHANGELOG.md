@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- Maintenance release; no user-visible change.
+
 ## 0.5.0
 
 - In a workout the Coach button now sits beside the exercise’s ⋯ instead of floating over the page. The separate chat button is gone there; it stays on the other screens.
