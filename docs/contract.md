@@ -467,6 +467,35 @@ Request `{"gym": "<id, or name in any case>"}`.
   `400` no gym; `404 {"error", "gyms": [names]}` unknown gym (also no gyms at all), or unknown
   profile; `409` two gyms share the name (`gyms` listed), or the profile kept changing; `502`.
 
+### `GET /ha/v1/calendar?profile=<id>&start=YYYY-MM-DD&end=YYYY-MM-DD`
+A profile's planned sessions and finished workouts, for the integration's calendar entity. Read
+from disk like the summary (no pull recorded).
+```json
+{"profile_id": "…", "time_zone": "Europe/Lisbon", "today": "2026-10-22",
+ "start": "2026-10-19", "end": "2026-10-26",
+ "events": [
+  {"kind": "done", "id": "…", "date": "2026-10-19", "start": "2026-10-19T17:00:00.000Z",
+   "end": "2026-10-19T17:50:00.000Z", "name": "Push", "sets": 14, "exercises": ["Bench press"]},
+  {"kind": "planned", "date": "2026-10-22", "routine_id": "…", "routine_name": "Pull",
+   "exercises": ["Pull-up", "Row"]}]}
+```
+- `start` and `end` are both inclusive. Not a real date, or `end` before `start` → `400`. A range
+  longer than 120 days is cut to 120 (the answer's `start`/`end` say what was used).
+- What a day holds is upstream's calendar feed rule, `dayRoutines` from
+  `${UPSTREAM_API_DIR}/integrations/calendar.js` (with `libraryName` from
+  `coach/core/library.js` for exercise names), imported, not copied. Also the feed's: planned days
+  only from `PAST_DAYS` (7) before today to `AHEAD_DAYS` (56) after it, a day can hold several
+  routines, and a day up to today that has a finished workout shows the workout instead of its
+  plan. "Today" is the profile's zone as in the summary.
+- `planned`: an all-day event on `date`. `routine_name` null when the routine has none.
+  `done`: a timed event (UTC); without an end, one hour; `date` is the workout's local date (the
+  summary's rule); `sets` counts done sets as the feed does. `exercises`: at most 40 names.
+- Sorted by date, planned before done on a day; at most 1000 events. Malformed records are
+  skipped; a missing state file is no events.
+- `404 {"error":"unknown profile"}` for a missing, disabled or absent `profile`; `502` when the
+  state file does not parse or upstream's calendar rules cannot be loaded (logged once; the rest
+  of the add-on runs).
+
 ## 8. Discovery
 
 With `SUPERVISOR_TOKEN` set, the entrypoint waits up to 60 s for the gateway's `/healthz`, copies

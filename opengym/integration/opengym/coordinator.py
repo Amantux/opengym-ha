@@ -24,6 +24,7 @@ from .const import (
     DOMAIN,
     EVENT_WORKOUT_COMPLETED,
     PATH_BODYWEIGHT,
+    PATH_CALENDAR,
     PATH_GYM,
     PATH_GYMS,
     PATH_LLM_POLL,
@@ -107,6 +108,16 @@ class OpenGymClient:
         path = PATH_GYM.format(profile_id=quote(profile_id, safe=""))
         return await self._request("POST", path, {"gym": gym_id})
 
+    async def async_get_calendar(self, profile_id: str, start: str, end: str) -> dict[str, Any]:
+        """Events between two YYYY-MM-DD dates, both inclusive (contract §7)."""
+        url = self._base.with_path(PATH_CALENDAR).with_query(
+            {"profile": profile_id, "start": start, "end": end}
+        )
+        data = await self._request("GET", PATH_CALENDAR, url=url)
+        if not isinstance(data.get("events"), list):
+            raise OpenGymConnectionError("openGym sent an unexpected calendar")
+        return data
+
     async def async_llm_poll(self, entities: list[str]) -> dict[str, Any]:
         return await self._request("POST", PATH_LLM_POLL, {"entities": entities}, _POLL_TIMEOUT)
 
@@ -119,8 +130,10 @@ class OpenGymClient:
         path: str,
         payload: dict[str, Any] | None = None,
         timeout: ClientTimeout = _TIMEOUT,
+        url: URL | None = None,
     ) -> dict[str, Any]:
-        url = self._base.with_path(path, encoded=True)
+        if url is None:
+            url = self._base.with_path(path, encoded=True)
         try:
             async with self._session.request(
                 method, url, headers=self._headers, json=payload, timeout=timeout

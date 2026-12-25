@@ -247,6 +247,34 @@ Home Assistant has seen no earlier workout for a profile, the workout must have 
 24 hours (without an end time: be dated today or yesterday), so history imported from another
 app is not announced.
 
+### Calendar
+
+Each profile also gets a calendar, **`<name>` Training** (for example
+`calendar.alex_training`), shown in Home Assistant's Calendar panel and usable in dashboards and
+by assistants:
+
+- **Planned sessions** are all-day events named after the routine, with its exercises in the
+  description. They follow openGym's own schedule, the same rules as its reminders and its
+  calendar feed: your weekly plan, days you changed by hand, rest days, and a coach week or
+  rotation's next session. Like openGym's feed, they cover the past week and the next eight
+  weeks; a rotation's floating session shows on today only, since it has no fixed day after that.
+- **Finished workouts** are timed events, "✓ Push A", with the number of sets and the
+  exercises. A past day you trained shows the workout instead of the plan.
+
+The calendar is on during today's planned session (and while a finished workout's time runs).
+Ask an assistant "what am I training
+tomorrow?", or list the week in an automation:
+
+```yaml
+action: calendar.get_events
+target:
+  entity_id: calendar.alex_training
+data:
+  duration:
+    days: 7
+response_variable: week
+```
+
 ### Example: log weight from a smart scale
 
 ```yaml

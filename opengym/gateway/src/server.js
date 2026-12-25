@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createGateway, createHttpServer } from './gateway.js';
 import { createAssistant } from './assistant.js';
 import { createCoach } from './coach.js';
+import { loadCalendarLib } from './calendar.js';
 import { createLlmBridge, LLM_PATH } from './llm.js';
 import { loadGymLib } from './gyms.js';
 import { createInternalClient } from './internal.js';
@@ -40,6 +41,14 @@ if (typeof effectiveRoutineId !== 'function') {
   process.exit(1);
 }
 
+// The calendar's day rules are upstream's feed (api/integrations/calendar.js), loaded on first
+// use like the gym rules: a release that moved them breaks only GET /ha/v1/calendar.
+let calendarLibLoad = null;
+const calendarLib = () => (calendarLibLoad ||= loadCalendarLib(upstreamApiDir).catch(err => {
+  console.error(`openGym gateway: the calendar is unavailable: ${err.message}`);
+  return null;
+}));
+
 const apiUrl = env.UPSTREAM_API_URL || 'http://127.0.0.1:3000';
 const internal = createInternalClient({ socketPath: env.HA_INTERNAL_SOCKET || '/run/opengym/internal.sock' });
 const assistant = createAssistant({ ...readAssistantOptions(optionsFile), stateDir, internal, apiUrl });
@@ -68,6 +77,7 @@ const handler = createGateway({
   llm,
   effectiveRoutineId,
   gymLib,
+  calendarLib,
 });
 
 const server = createHttpServer(handler);

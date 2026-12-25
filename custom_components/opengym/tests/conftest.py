@@ -21,3 +21,30 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 def auto_enable_custom_integrations(enable_custom_integrations):
     """Load the custom `opengym` component in every test."""
     yield
+
+
+@pytest.fixture(autouse=True)
+def empty_calendar_by_default(aioclient_mock):
+    """Answer GET /ha/v1/calendar with no events when a test registered no mock for it.
+
+    Every set-up entry's calendar entities fetch their window, which most tests
+    (config flow, services, ...) have nothing to say about. A test's own mock
+    still wins: this only answers what would otherwise be "No mock registered".
+    Sessions bind ``match_request`` when they are created, after this fixture.
+    """
+    from pytest_homeassistant_custom_component.test_util.aiohttp import (
+        AiohttpClientMockResponse,
+    )
+
+    original = aioclient_mock.match_request
+
+    async def match_request(method, url, **kwargs):
+        try:
+            return await original(method, url, **kwargs)
+        except AssertionError:
+            if method.lower() != "get" or "/ha/v1/calendar" not in str(url):
+                raise
+            return AiohttpClientMockResponse(method, url, json={"events": []})
+
+    aioclient_mock.match_request = match_request
+    yield
