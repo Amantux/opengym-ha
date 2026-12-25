@@ -80,6 +80,8 @@ const handler = createGateway({
     opengymVersion: env.OPENGYM_VERSION || '1.4.1',
     dataDir: env.OPENGYM_DATA_DIR || '/data/opengym',
     envTz: env.TZ || '',
+    // The Coach's memory and persona (contract §6.6); unset turns the routes off.
+    coachMemoryDir: env.COACH_MEMORY_DIR || '',
   },
   internal,
   assistant,
