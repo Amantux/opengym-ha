@@ -9,7 +9,9 @@ Two LLM APIs, each a separate choice the owner makes for a conversation agent:
   profile. No tool takes a profile.
 - ``opengym_shared`` ("openGym (shared device)"): the same tools for a voice
   device nobody is signed in on. A signed-in speaker is still mapped exactly as
-  above and any name, PIN or device binding is ignored. Without a user id, in
+  above and any name, PIN or device binding is ignored. A system-generated user
+  (a VoIP phone's "Voice over IP" account) counts as nobody when the call comes
+  from a voice device and is refused without one. Without a user id, in
   this order (all read from the entry's options at call time, so a change in
   the options flow applies at once):
 
@@ -177,8 +179,8 @@ def _pin_needed_for(name: str, how: str) -> str:
 
 SYSTEM_USER = (
     "This request came from a Home Assistant service account (for example Home Assistant "
-    "Cloud, for Alexa or Google Assistant), not a person, so openGym did nothing. Use a Home "
-    "Assistant voice device or the Home Assistant app instead."
+    "Cloud, for Alexa or Google Assistant), not a person or a voice device, so openGym did "
+    "nothing. Use a Home Assistant voice device or the Home Assistant app instead."
 )
 WHICH_GYM = "Nothing was changed: no single gym has that name. Use one of these."
 
@@ -266,6 +268,26 @@ def device_id_of(llm_context: Any) -> str | None:
     return device_id if isinstance(device_id, str) and device_id else None
 
 
+async def person_user_id(hass: HomeAssistant, llm_context: Any, *, shared: bool) -> str | None:
+    """The user id that decides who a call is for: a person's, or None for nobody.
+
+    On the shared API a system-generated user (a VoIP phone runs its pipeline
+    as the "Voice over IP" account) is nobody, never a profile's ``ha_user_id``:
+    from a voice device the shared-device rules then apply; without one (Home
+    Assistant Cloud, the Supervisor) the call is refused. The per-person API
+    keeps every user id as it is.
+    """
+    user_id = speaker_user_id(llm_context)
+    if user_id is None or not shared:
+        return user_id
+    user = await hass.auth.async_get_user(user_id)
+    if user is None or not user.system_generated:
+        return user_id
+    if device_id_of(llm_context) is None:
+        raise AssistError(SYSTEM_USER)
+    return None
+
+
 def _shared_options(
     entry: OpenGymConfigEntry,
 ) -> tuple[set[str], dict[str, str], dict[str, str]]:
@@ -333,10 +355,6 @@ async def identify(
     """
     if user_id is None and not shared:
         raise AssistError(NO_SPEAKER)
-    if user_id is not None and shared:
-        user = await hass.auth.async_get_user(user_id)
-        if user is not None and user.system_generated:
-            raise AssistError(SYSTEM_USER)
     allowed, devices, pins = _shared_options(entry)
     bound = devices.get(device_id) if user_id is None and device_id else None
     if user_id is None and bound is None and not allowed:
@@ -613,7 +631,7 @@ if SUPPORTED:
                 return _result(err.data, error=True)
 
         async def _run(self, hass: HomeAssistant, args: dict[str, Any], llm_context: Any):
-            user_id = speaker_user_id(llm_context)
+            user_id = await person_user_id(hass, llm_context, shared=self._shared)
             # Read only on a shared device with nobody signed in; otherwise
             # dropped unread, so a model can never point a tool elsewhere.
             spoken = args.pop(ATTR_PROFILE, None)
@@ -651,7 +669,12 @@ if SUPPORTED:
         SHARED = False
 
         async def async_get_api_instance(self, llm_context: Any) -> Any:
-            signed_in = speaker_user_id(llm_context) is not None
+            try:
+                signed_in = (
+                    await person_user_id(self.hass, llm_context, shared=self.SHARED) is not None
+                )
+            except AssistError:
+                signed_in = False  # the tools refuse on their own
             bound = False
             if self.SHARED and not signed_in and (device_id := device_id_of(llm_context)):
                 try:

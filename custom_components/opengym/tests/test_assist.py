@@ -523,6 +523,82 @@ async def test_shared_system_user_gets_its_own_refusal(hass, gym, aioclient_mock
     assert aioclient_mock.mock_calls == []
 
 
+async def test_shared_voip_system_user_on_a_tied_phone_acts_for_its_profile(
+    hass, gym, aioclient_mock
+):
+    # A VoIP phone runs the pipeline as the system "Voice over IP" user.
+    voip = await hass.auth.async_create_system_user("Voice over IP")
+    _share(hass, gym, devices={SATELLITE: SAM["id"]})
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, voip.id, "log_body_weight", device_id=SATELLITE, weight=170, unit="lb"
+    )
+    assert not err and data["profile_name"] == "Sam" and data["resolved_by"] == assist.BY_DEVICE
+    [write] = calls(aioclient_mock, "post", "/bodyweight")
+    assert str(write[1]) == bodyweight_url(SAM["id"])
+    api = next(a for a in ha_llm.async_get_apis(hass) if a.id == assist.SHARED_API_ID)
+    instance = await api.async_get_api_instance(_context(voip.id, SATELLITE))
+    assert instance.api_prompt == assist.SHARED_PROMPT_BOUND
+
+
+async def test_shared_system_user_never_resolves_through_ha_user_id(hass, gym, aioclient_mock):
+    voip = await hass.auth.async_create_system_user("Voice over IP")
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        PROFILES_URL,
+        json={
+            "profiles": [
+                {"id": SAM["id"], "name": "Sam", "admin": False, "ha_user_id": None},
+                {"id": ALEX["id"], "name": "Alex", "admin": True, "ha_user_id": voip.id},
+            ]
+        },
+    )
+    aioclient_mock.post(bodyweight_url(SAM["id"]), json={"entry": {}, "rev": 1})
+    aioclient_mock.post(bodyweight_url(ALEX["id"]), json={"entry": {}, "rev": 1})
+    # Tied to Sam: Sam, never the profile whose ha_user_id is the system user.
+    _share(hass, gym, devices={SATELLITE: SAM["id"]})
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, voip.id, "log_body_weight", device_id=SATELLITE, weight=1, unit="kg"
+    )
+    assert not err and data["profile_name"] == "Sam"
+    # Not tied and nobody allowed: refused, not Alex.
+    _share(hass, gym)
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, voip.id, "log_body_weight", device_id="other-phone", weight=1, unit="kg"
+    )
+    assert err and data == {"error": assist.NONE_ALLOWED}
+    assert not calls(aioclient_mock, "post", f"/profiles/{ALEX['id']}/")
+
+
+async def test_shared_system_user_on_an_untied_phone_follows_the_allowlist_and_pin(
+    hass, gym, aioclient_mock
+):
+    voip = await hass.auth.async_create_system_user("Voice over IP")
+    _share(hass, gym, allowed=[SAM["id"]], pins={SAM["id"]: "1234"})
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, voip.id, "get_training_summary", device_id=SATELLITE, profile="Sam"
+    )
+    assert err and data == {"error": assist.PIN_NEEDED}
+    err, data = await _call(
+        hass,
+        assist.SHARED_API_ID,
+        voip.id,
+        "get_training_summary",
+        device_id=SATELLITE,
+        profile="Sam",
+        pin="1234",
+    )
+    assert not err and data["profile_name"] == "Sam" and data["resolved_by"] == assist.BY_NAME
+
+
+async def test_per_person_system_user_still_refuses(hass, gym, aioclient_mock):
+    voip = await hass.auth.async_create_system_user("Voice over IP")
+    _share(hass, gym, devices={SATELLITE: SAM["id"]})
+    err, data = await _call(
+        hass, assist.API_ID, voip.id, "get_training_summary", device_id=SATELLITE
+    )
+    assert err and data == {"error": assist.NO_PROFILE}
+
+
 # --- shared devices: context stands in for a name that was not said ---
 
 TRAINING_URL = f"{BASE}/ha/v1/training"

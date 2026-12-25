@@ -545,12 +545,18 @@ a PIN:** if the person it lands on has a PIN, the assistant asks for that person
 Changes apply at once, without restarting anything. Nothing on a shared device can delete
 anything, whatever is set.
 
-**Known limit: requests made as a Home Assistant service account.** Home Assistant Cloud (the
-path Alexa and Google Assistant use) acts as its own built-in account, not as a person and not
-from a voice device. A request that reaches the assistant that way counts as signed in, but as
-nobody with an openGym profile, so it is refused and nothing happens: on the shared-device choice
-with "this request came from a Home Assistant service account", on **openGym** with "you have no
-openGym profile".
+**VoIP phones.** A phone connected through Home Assistant's Voice over IP integration speaks as
+Home Assistant's built-in "Voice over IP" account, not as a person. On the shared-device choice
+that account counts as nobody signed in, so the phone follows the rules above like any other
+voice device: tie it to one person, or use the picked names and PINs. It never stands for a
+profile of its own. On **openGym** (per person) a phone is refused with "you have no openGym
+profile".
+
+**Known limit: other Home Assistant service accounts.** Home Assistant Cloud (the path Alexa and
+Google Assistant use) and other built-in accounts act as an account, not as a person, and not
+from a voice device. Such a request is refused and nothing happens, even when names are picked
+above: on the shared-device choice with "this request came from a Home Assistant service
+account", on **openGym** with "you have no openGym profile".
 
 ### Which one: these tools or Assistant access
 

@@ -636,8 +636,10 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
     (or two), or a profile list without `ha_user_id` (old add-on) → refuse. No `profile` argument;
     one the model sends anyway is dropped unread.
   - `opengym_shared` ("openGym (shared device)"): with a user id, exactly the rule above and any
-    `profile`, `pin` or device binding is ignored (a `system_generated` HA user → its own refusal
-    before any request). Without one, read from the entry's options at call time (no reload):
+    `profile`, `pin` or device binding is ignored. A `system_generated` HA user (a VoIP phone's
+    "Voice over IP" account) is never matched by `ha_user_id` here: with an `llm_context.device_id`
+    it counts as no user id (the rules below); without one → its own refusal before any request.
+    Without one, read from the entry's options at call time (no reload):
     1. `llm_context.device_id` in `shared_devices` (`{device_id: profile_id}`) → that profile
        only, no `profile`/`pin` parameters offered or read, no PIN; bound profile not enabled →
        refuse.
