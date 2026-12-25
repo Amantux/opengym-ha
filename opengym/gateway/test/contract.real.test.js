@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { callApi } from '../src/api.js';
+import { createAiConsent } from '../src/ai-consent.js';
 import { createAssistant } from '../src/assistant.js';
 import { createCoach } from '../src/coach.js';
 import { createLlmBridge } from '../src/llm.js';
@@ -169,7 +170,8 @@ test('real api: the Coach is set up, "Test the Coach" is answered through the br
   const internal = createInternalClient({ socketPath });
   const stateDir = tmpDir('gw-real-state-');
   let coach;
-  const llm = createLlmBridge({ enabled: true, key: () => coach.key(), holdMs: 200, profileFor: h => internal.coachProfile(h) });
+  const consent = createAiConsent({ stateDir: tmpDir('gw-real-consent-') });
+  const llm = createLlmBridge({ enabled: true, key: () => coach.key(), holdMs: 200, profileFor: h => internal.coachProfile(h), consent });
   const gw = await startGateway({ llm });
   const make = enabled => createCoach({ enabled, stateDir, internal, apiUrl, baseUrl: `${gw.url}/ha/llm`, log: quietLog() });
 
@@ -179,7 +181,7 @@ test('real api: the Coach is set up, "Test the Coach" is answered through the br
   const post = (p, body) => request(gw.url, { method: 'POST', path: p, headers, body: JSON.stringify(body) });
   const fakeHa = (async () => {
     while (!stop) {
-      const { request: job } = json(await post('/ha/v1/llm/poll', { entities: ['ai_task.stub'] }));
+      const { request: job } = json(await post('/ha/v1/llm/poll', { entities: ['ai_task.stub'], backends: [{ entity_id: 'ai_task.stub', platform: 'stub', label: 'Stub (Stub)' }], preferred: 'ai_task.stub' }));
       if (!job) continue;
       asked.push(job);
       await post('/ha/v1/llm/result', { id: job.id, text: '```json\n{"coach_contract":1,"ok":true}\n```' });
@@ -207,6 +209,16 @@ test('real api: the Coach is set up, "Test the Coach" is answered through the br
   for (const u of [user, other]) {
     fs.writeFileSync(path.join(dataDir, `state-${u.id}.json`), JSON.stringify({ coach: { consent: { agreedAt: new Date().toISOString() } } }));
   }
+  // Without a yes nothing of a profile's goes to Home Assistant: upstream's job fails, unsent.
+  {
+    const at = asked.length;
+    const r = await callApi(apiUrl, 'POST', '/api/coach/ask', { token: await internal.session(other.id), body: { text: 'Before agreeing' } });
+    assert.equal(r.status, 202, JSON.stringify(r.json));
+    const running = async () => (await callApi(apiUrl, 'GET', '/api/coach/status', { token: await internal.session(other.id) })).json?.job;
+    for (let i = 0; i < 200 && await running(); i++) await new Promise(res => setTimeout(res, 50));
+    assert.equal(asked.length, at, 'not handed to Home Assistant');
+  }
+  for (const u of [user, other]) assert.equal(consent.agree(u.id, 'ai_task.stub|stub'), true);
   for (const u of [other, user]) {
     const at = asked.length;
     const r = await callApi(apiUrl, 'POST', '/api/coach/ask', { token: await internal.session(u.id), body: { text: 'How should I train today?' } });

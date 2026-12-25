@@ -460,9 +460,24 @@ Assistant connects.
 
 - The Coach uses your **preferred** AI Task entity. To use another, pick it as the model in the
   Coach settings.
-- **Where your data goes:** to whichever AI that entity uses. openGym shows the address
-  `127.0.0.1` when it asks each person for consent, because it only sees the add-on; if the entity
-  is a cloud service, the training data goes to that service, at its price.
+- **Where your data goes:** to whichever AI that entity uses; if it is a cloud service, the
+  training data goes to that service, at its price. openGym itself does not ask about this path
+  (it only sees the add-on, at `127.0.0.1`, and treats that as local), so **the add-on asks
+  instead**: the first time a person opens the Coach from the Home Assistant sidebar, a sheet says
+  what is sent and names the AI Task entity and the integration behind it, with **Agree** and
+  **Not now**. Until that profile agrees, **none of its Coach requests leave openGym** (automatic
+  reviews included); the Coach says it "couldn't run". If Home Assistant switches to another
+  entity or integration, each person is asked again. The **Home Assistant AI** button at the top
+  of the Coach screen opens the sheet again, to see where the data goes or to **Withdraw
+  consent**. Agreeing is only possible from the sidebar, not on openGym's own address.
+  **Test the Coach** needs nobody's agreement: it sends a fixed sentence and no one's data.
+- **Answers are checked by the add-on.** Home Assistant's AI is not told the exact answer format
+  the Coach needs, so the add-on checks each answer and, when it is the wrong shape, asks Home
+  Assistant up to twice more before passing it on. A Coach request can therefore take a little
+  longer, and count as up to three AI tasks.
+- **When Home Assistant is away** (restarting, the integration not loaded, no AI Task entity),
+  the Coach says the AI is "having an outage" and an automatic review is tried again 15 minutes
+  later, instead of being skipped until the next one.
 - The model gets the Coach's text only: no tools, and no access to your devices. The one
   exception is the readings you choose yourself (below).
 - openGym's output-length setting has no effect; the AI integration's own limits apply.

@@ -323,24 +323,75 @@ called from the add-on, so no address, certificate or Home Assistant token is in
 
 **Model side**, loopback peer and `Authorization: Bearer <coach key>` only (another peer, or the
 option off: `404`; wrong key: `401`): `GET /ha/llm/v1/models` (`default` plus the entity ids the
-last poll reported) and `POST /ha/llm/v1/chat/completions`. All `messages` and, for
-`response_format`, the wanted JSON shape are joined into one block of instructions;
-`model: "default"` is Home Assistant's preferred entity. The answer is one non-streamed completion
-(upstream reads that for a `stream` request too). `409` when nothing has polled for 60 s or there is
-no AI Task entity, `422` when the task fails or takes over 10 minutes — statuses upstream neither
-retries nor reshapes the request for. Token limits, temperature and tools are not passed on.
+last poll reported) and `POST /ha/llm/v1/chat/completions`. The `messages` become labelled
+sections of one block of instructions (`=== Instructions from openGym ===` for `system`,
+`=== Request from openGym ===` for `user`), and `response_format` an `=== Answer format ===`
+section stating the JSON shape; `model: "default"` is Home Assistant's preferred entity. The
+answer is one non-streamed completion (upstream reads that for a `stream` request too). Token
+limits, temperature and tools are not passed on.
+
+- **Shape** (`answer.js`): for a `json_schema` request the gateway finds the JSON object in the
+  answer exactly as upstream's `parse.js` `extractJSON` does (`<think>` dropped; whole text, first
+  ```` ``` ```` fence, first `{` to last `}`) and checks it against the schema. Only the keywords
+  upstream's `schemas.js` uses are checked (`type` incl. unions, `properties`, `required`, `items`,
+  `maxItems`, `enum`, `additionalProperties: false`); a schema with any other keyword is not
+  checked at all (logged once) and the answer goes on unchanged. A wrong shape gets up to **two
+  repair rounds** through the same poll: the original instructions, then
+  `=== Your previous answer (rejected) ===` (at most 4000 characters) and
+  `=== Why it was rejected ===` (at most 20 errors), same `model` and `profile`. Repairs start
+  only while 8 minutes from arrival have not passed (30 s left at least). The reply is the last
+  valid answer as its JSON object, else the last answer that was JSON at all, else the last
+  answer, unchanged: upstream's own validator and repair round still judge it.
+- **`finish_reason`** is `length` when JSON was asked for, none can be found, and the text ends
+  inside a string or with brackets left open after the first `{`; else `stop`. `ai_task` reports
+  no truncation of its own (`GenDataTaskResult` is `conversation_id` and `data`). A cut-off answer
+  is not repaired.
+- **Failures**, by how upstream's compatible adapter classifies them (`failure.js`
+  `classifyFailure`, `due.js` `FINAL_FAILURES`): `503` (`outage`: passing, an automatic review is
+  tried again after 15 minutes, and the adapter asks twice more after 2 s and 5 s) when nothing
+  has polled for 60 s, there is no AI Task entity, the integration reports `kind: "unavailable"`,
+  `POST /internal/coach-profile` fails, or no backend is reported for the entity a request would
+  use. When the integration reports `kind: "timeout"` the request is **held** until upstream's
+  own 10-minute job budget ends it (`timeout`: passing, "took too long"); the gateway's own limit
+  is 10.5 minutes, then `503`. `422` (`provider`: final) when the AI task fails otherwise, for no
+  consent (below), an unknown `model` or no messages.
+- **Consent** (`ai-consent.js`): a chat request is handed to Home Assistant only if its
+  `profile` (below) has a current yes for the backend it would go to: the entity `model` names,
+  or Home Assistant's preferred one. A yes is `{consented_at, backend_label, backend_key}` per
+  profile in `<state dir>/ai-consent.json` (0600), `backend_key` being `<entity id>|<platform>`:
+  another entity, or the same id from another integration, asks again. The one request without
+  a profile that goes through is upstream's "Test the Coach" (`jobs.js` `testRun`: exactly one
+  user message, byte-identical to its fixed prompt), which carries nobody's data. Everything else
+  with `profile: null` is refused.
 
 **Home Assistant side** (integration token, any peer):
-- `POST /ha/v1/llm/poll {"entities": [ai_task ids]}` → `{"enabled", "request": null |
+- `POST /ha/v1/llm/poll {"entities": [ai_task ids], "backends": [{"entity_id", "platform",
+  "label"}], "preferred": entity id | null}` → `{"enabled", "request": null |
   {"id", "model": entity id | null, "instructions", "profile": profile id | null}}`, held up to
-  25 s. Off: at once. `profile` is whose request it is: the handle in the user message, read only
-  from upstream's own layout (`prompt.js` `buildPromptParts`: exactly one user message starting
-  `## Payload`, a ```` ```json ```` fence, the payload as one line of JSON, parsed whole, its
-  `meta.profile`), looked up with `POST /internal/coach-profile` when the request arrives. Any
-  other layout, an unknown or disabled profile, a failed lookup or an id that is not 1–64
-  base64url characters → `null`. Nothing a person typed can set it: their text is a JSON string
-  inside that line.
-- `POST /ha/v1/llm/result {"id", "text"} | {"id", "error"}` → `200`, or `404` once given up.
+  25 s. Off: at once. `backends` names each entity with the integration that provides it (entity
+  registry platform; label `<friendly name> (<integration name>)`, at most 120 characters, one
+  line); `preferred` is the AI tasks preference. An older integration sends neither: then no
+  request is sent (no backend, `503`). `profile` is whose request it is: the handle in the user
+  message of the ORIGINAL request, read only from upstream's own layout (`prompt.js`
+  `buildPromptParts`: exactly one user message starting `## Payload`, a ```` ```json ```` fence,
+  the payload as one line of JSON, parsed whole, its `meta.profile`), looked up with
+  `POST /internal/coach-profile` when the request arrives. Any other layout, an unknown or
+  disabled profile or an id that is not 1–64 base64url characters → `null`. Nothing a person typed
+  can set it: their text is a JSON string inside that line.
+- `POST /ha/v1/llm/result {"id", "text"} | {"id", "error", "kind"?}` → `200`, or `404` once given
+  up. `kind` is `"unavailable"` (no entity to run it on: the request's or the preferred one is not
+  an AI Task entity that writes text) or `"timeout"` (the integration's 570 s limit).
+
+**Page side** (ingress peer only; `gateway/web/ha-ai-consent.js`): `GET /og-ha/v1/coach-consent`
+→ `{"enabled", "backend": {"key", "label"} | null, "consented", "record": {"consented_at",
+"backend_label"} | null}` for the profile of the Home Assistant user ingress names
+(`X-Remote-User-Id`, through `POST /internal/ha-session`; none → `401`, a disabled profile →
+`403`); a profile id in the request is never read. `POST` the same path, `Content-Type:
+application/json` and `Sec-Fetch-Site` absent or `same-origin` (else `403`): `{"action": "agree",
+"backend_key"}` (`409` when that is no longer the backend) or `{"action": "withdraw"}`. The page
+script shows the sheet on `#/coach` while `api/config` names provider `compatible` and there is no
+current yes; "Not now" holds it back for the browser session; a "Home Assistant AI" chip on the
+Coach screen opens it again, to withdraw.
 
 **Home Assistant context** (integration only): the entry option `coach_context` is
 `{profile id: [entity ids]}`, empty by default, set per profile in the options flow (menu entry

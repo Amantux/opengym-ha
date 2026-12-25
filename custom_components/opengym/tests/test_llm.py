@@ -3,44 +3,95 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+
+import pytest
 
 from homeassistant.const import ATTR_SUPPORTED_FEATURES
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.opengym import llm
 
 from custom_components.opengym.tests.common import SUMMARY_URL, make_entry, summary
 
+WRITES = {ATTR_SUPPORTED_FEATURES: 1}
+
 
 async def test_only_entities_that_write_text(hass):
-    hass.states.async_set("ai_task.writes", "unknown", {ATTR_SUPPORTED_FEATURES: 1})
+    hass.states.async_set("ai_task.writes", "unknown", WRITES)
     hass.states.async_set("ai_task.draws", "unknown", {ATTR_SUPPORTED_FEATURES: 4})
-    hass.states.async_set("sensor.other", "1", {ATTR_SUPPORTED_FEATURES: 1})
+    hass.states.async_set("sensor.other", "1", WRITES)
     assert llm.ai_task_entities(hass) == ["ai_task.writes"]
 
 
 async def test_answers_and_errors_are_posted_back(hass):
+    hass.states.async_set("ai_task.chat", "unknown", WRITES)
     client = AsyncMock()
+    ask = {"model": "ai_task.chat"}
     with patch.object(llm, "_generate", return_value="hello"):
-        await llm._answer(hass, client, {"id": "a"})
+        await llm._answer(hass, client, {"id": "a", **ask})
     with patch.object(llm, "_generate", side_effect=HomeAssistantError("no quota")):
-        await llm._answer(hass, client, {"id": "b"})
+        await llm._answer(hass, client, {"id": "b", **ask})
     with patch.object(llm, "_generate", side_effect=RuntimeError("secret detail")):
-        await llm._answer(hass, client, {"id": "c"})
+        await llm._answer(hass, client, {"id": "c", **ask})
+    with patch.object(llm, "_generate", side_effect=TimeoutError):
+        await llm._answer(hass, client, {"id": "d", **ask})
     answers = [c.args[0] for c in client.async_llm_result.call_args_list]
     assert answers[0] == {"id": "a", "text": "hello"}
     assert answers[1] == {"id": "b", "error": "no quota"}
     assert "secret" not in answers[2]["error"]
+    assert "kind" not in answers[2]
+    assert answers[3] == {"id": "d", "error": "the AI task took too long", "kind": "timeout"}
+
+
+async def test_answer_without_an_entity_to_use_is_unavailable_and_not_run(hass):
+    hass.states.async_set("ai_task.chat", "unknown", WRITES)
+    client = AsyncMock()
+    generate = AsyncMock(return_value="never")
+    with patch.object(llm, "_generate", generate):
+        await llm._answer(hass, client, {"id": "gone", "model": "ai_task.removed"})
+        # No model: Home Assistant's preferred entity, and there is none.
+        await llm._answer(hass, client, {"id": "none"})
+    answers = [c.args[0] for c in client.async_llm_result.call_args_list]
+    assert [a.get("kind") for a in answers] == ["unavailable", "unavailable"]
+    generate.assert_not_called()
+
+
+async def test_preferred_entity_reads_ai_task_preferences(hass):
+    # ai_task is 2025.7+; CI also runs the oldest supported Home Assistant.
+    const = pytest.importorskip("homeassistant.components.ai_task.const")
+    DATA_PREFERENCES = const.DATA_PREFERENCES  # noqa: N806
+
+    assert llm.preferred_entity(hass) is None
+    hass.data[DATA_PREFERENCES] = SimpleNamespace(gen_data_entity_id="ai_task.chat")
+    assert llm.preferred_entity(hass) == "ai_task.chat"
+
+
+async def test_backends_name_the_entity_and_the_integration_behind_it(hass):
+    registry = er.async_get(hass)
+    entry = registry.async_get_or_create("ai_task", "openai_conversation", "abc", suggested_object_id="chat")
+    hass.states.async_set(entry.entity_id, "unknown", {**WRITES, "friendly_name": "Chat\nbot"})
+    hass.states.async_set("ai_task.loose", "unknown", WRITES)
+    backends = llm.ai_task_backends(hass, [entry.entity_id, "ai_task.loose"])
+    # Not loaded in this test, so the integration is named by its domain.
+    assert backends == [
+        {"entity_id": entry.entity_id, "platform": "openai_conversation", "label": "Chat bot (openai_conversation)"},
+        {"entity_id": "ai_task.loose", "platform": "", "label": "loose"},
+    ]
 
 
 async def test_add_on_entry_runs_a_request_until_unloaded(hass, aioclient_mock):
     aioclient_mock.get(SUMMARY_URL, json=summary())
+    hass.states.async_set("ai_task.chat", "unknown", WRITES)
     asked = asyncio.Event()
     answered = asyncio.Event()
-    queue = [{"enabled": True, "request": {"id": "a", "instructions": "Plan"}}]
+    polled: list[tuple] = []
+    queue = [{"enabled": True, "request": {"id": "a", "instructions": "Plan", "model": "ai_task.chat"}}]
 
-    async def poll(self, entities):
+    async def poll(self, entities, backends=None, preferred=None):
+        polled.append((entities, backends, preferred))
         if queue:
             return queue.pop()
         asked.set()
@@ -62,3 +113,4 @@ async def test_add_on_entry_runs_a_request_until_unloaded(hass, aioclient_mock):
             await answered.wait()
             await asked.wait()
         assert await hass.config_entries.async_unload(entry.entry_id)
+    assert polled[0] == (["ai_task.chat"], [{"entity_id": "ai_task.chat", "platform": "", "label": "chat"}], None)

@@ -8,10 +8,15 @@
 //   /ha/v1/llm/*        -> the integration fetching and answering Coach requests (§6.3)
 //   /ha/v1/training     -> who is training now, as a long poll (§7)
 //   /ha/llm/*           -> openGym's Coach, from loopback with its own key only (§6.3)
+<<<<<<< HEAD
 //   /ha/coach-memory*   -> the Coach's memory and persona of the caller's own profile (§6.6)
+=======
+//   ingress /og-ha/v1/coach-consent -> the Coach consent sheet, for the ingress user (§6.3)
+>>>>>>> fix/coach-ha-path
 //   any other peer      -> nginx untouched when direct access is on, else 403
 import http from 'node:http';
 import { callApi, ApiUnavailable } from './api.js';
+import { AI_CONSENT_PATH, aiConsentRoute } from './ai-consent.js';
 import { DISCOVERY_UUID } from './assistant.js';
 import { logBodyWeight, UNKNOWN_PROFILE } from './bodyweight.js';
 import { LLM_PATH } from './llm.js';
@@ -74,7 +79,7 @@ export function forwardHeaders(req, peer) {
  * loaded. `libraryName`: upstream coach/core/library.js libraryName (exercise names in the
  * summary's records), or null. `peerOf` is injectable for tests only; production uses the socket.
  */
-export function createGateway({ config, internal, effectiveRoutineId, libraryName = null, gymLib = async () => null, calendarLib = async () => null, assistant = null, llm = null, training = null, peerOf = socketPeer, log = console, now = () => Date.now() }) {
+export function createGateway({ config, internal, effectiveRoutineId, libraryName = null, gymLib = async () => null, calendarLib = async () => null, assistant = null, llm = null, aiConsent = null, training = null, peerOf = socketPeer, log = console, now = () => Date.now() }) {
   const web = new URL(config.webUrl);
   const reader = createStateReader(config.dataDir);
   const trainingWatch = training || createTrainingWatch({ internal });
@@ -192,6 +197,19 @@ export function createGateway({ config, internal, effectiveRoutineId, libraryNam
   }
 
   async function ingress(req, res, pathname, peer) {
+    // The Coach consent sheet's routes (ai-consent.js): for the profile of the HA user that
+    // ingress names, never one the page names.
+    if (aiConsent && pathname === AI_CONSENT_PATH) {
+      const haUser = req.headers['x-remote-user-id'];
+      if (!haUser) return sendJson(res, 401, UNAUTHORIZED);
+      let session;
+      try { session = await internal.haSession(haUser, utf8FromHeader(req.headers['x-remote-user-display-name'] || req.headers['x-remote-user-name'] || '')); } catch (err) {
+        if (err instanceof InternalUnavailable) return sendJson(res, 502, NOT_RESPONDING);
+        throw err;
+      }
+      if (!session.token || typeof session.user?.id !== 'string') return sendJson(res, 403, { error: 'this profile is disabled' });
+      return await aiConsentRoute(req, res, session.user.id, aiConsent);
+    }
     const headers = forwardHeaders(req, peer);
     // 1. The minted session must be the only credential: drop the client's own session cookies
     //    (a direct-port sign-in on the same host name rides along, cookies ignore ports) and any

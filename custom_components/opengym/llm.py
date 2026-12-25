@@ -31,6 +31,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_COACH_CONTEXT
@@ -72,6 +73,46 @@ def ai_task_entities(hass: HomeAssistant) -> list[str]:
         for state in hass.states.async_all("ai_task")
         if state.attributes.get(ATTR_SUPPORTED_FEATURES, 0) & _GENERATE_DATA
     ]
+
+
+def preferred_entity(hass: HomeAssistant) -> str | None:
+    """The AI Task entity set as preferred under AI tasks (what ``entity_id=None`` uses)."""
+    try:
+        from homeassistant.components.ai_task.const import DATA_PREFERENCES  # noqa: PLC0415
+    except ImportError:  # before 2025.7
+        return None
+    preferences = hass.data.get(DATA_PREFERENCES)
+    entity_id = getattr(preferences, "gen_data_entity_id", None)
+    return entity_id if isinstance(entity_id, str) else None
+
+
+def _integration_name(hass: HomeAssistant, domain: str) -> str:
+    try:
+        from homeassistant.loader import async_get_loaded_integration  # noqa: PLC0415
+
+        return async_get_loaded_integration(hass, domain).name
+    except Exception:  # noqa: BLE001 - not loaded, or no such integration: its domain will do
+        return domain
+
+
+def ai_task_backends(hass: HomeAssistant, entity_ids: list[str]) -> list[dict[str, str]]:
+    """Each entity with who provides it, for the add-on's consent sheet.
+
+    The label names the entity and the integration behind it ("Chat (OpenAI)"),
+    so a person can tell where their data would go; the platform is what makes
+    a yes for one integration's entity no yes for another's.
+    """
+    registry = er.async_get(hass)
+    backends = []
+    for entity_id in entity_ids:
+        entry = registry.async_get(entity_id)
+        platform = entry.platform if entry else ""
+        state = hass.states.get(entity_id)
+        name = state.name if state is not None and isinstance(state.name, str) and state.name else entity_id
+        provider = _integration_name(hass, platform) if platform else ""
+        label = f"{_one_line(name, 60)} ({_one_line(provider, 60)})" if provider else _one_line(name, 60)
+        backends.append({"entity_id": entity_id, "platform": platform, "label": label})
+    return backends
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -180,6 +221,13 @@ async def _answer(
     entry: OpenGymConfigEntry | None = None,
 ) -> None:
     answer: dict[str, Any] = {"id": request.get("id")}
+    # Nothing to run it on (an entity removed, no preferred one set): the add-on tells openGym
+    # this may pass, rather than that the AI refused.
+    target = request.get("model") or preferred_entity(hass)
+    if target not in ai_task_entities(hass):
+        answer.update(error="there is no AI Task entity to use", kind="unavailable")
+        await _post(client, answer)
+        return
     try:
         async with asyncio.timeout(_TASK_TIMEOUT):
             context = (
@@ -189,10 +237,14 @@ async def _answer(
     except HomeAssistantError as err:
         answer["error"] = str(err)[:200]
     except TimeoutError:
-        answer["error"] = "the AI task took too long"
+        answer.update(error="the AI task took too long", kind="timeout")
     except Exception:
         _LOGGER.exception("The AI task for the openGym Coach failed")
         answer["error"] = "the AI task failed; see the Home Assistant log"
+    await _post(client, answer)
+
+
+async def _post(client: OpenGymClient, answer: dict[str, Any]) -> None:
     try:
         await client.async_llm_result(answer)
     except OpenGymError as err:
@@ -210,7 +262,10 @@ async def async_serve_coach(
         try:
             if len(running) >= _AT_ONCE:
                 await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
-            data = await client.async_llm_poll(ai_task_entities(hass))
+            entities = ai_task_entities(hass)
+            data = await client.async_llm_poll(
+                entities, ai_task_backends(hass, entities), preferred_entity(hass)
+            )
             if not data.get("enabled"):
                 wait = DISABLED_WAIT
             elif isinstance(request := data.get("request"), dict):

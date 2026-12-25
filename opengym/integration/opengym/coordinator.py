@@ -131,8 +131,15 @@ class OpenGymClient:
             raise OpenGymConnectionError("openGym sent an unexpected list of profiles")
         return data["profiles"]
 
-    async def async_llm_poll(self, entities: list[str]) -> dict[str, Any]:
-        return await self._request("POST", PATH_LLM_POLL, {"entities": entities}, _POLL_TIMEOUT)
+    async def async_llm_poll(
+        self,
+        entities: list[str],
+        backends: list[dict[str, str]] | None = None,
+        preferred: str | None = None,
+    ) -> dict[str, Any]:
+        """Ask for Coach work; says which AI Task entities would answer (contract §6.3)."""
+        body: dict[str, Any] = {"entities": entities, "backends": backends or [], "preferred": preferred}
+        return await self._request("POST", PATH_LLM_POLL, body, _POLL_TIMEOUT)
 
     async def async_get_training(self, since: str | None) -> dict[str, Any]:
         """Who is training now; held by the gateway until that changes from `since`."""
