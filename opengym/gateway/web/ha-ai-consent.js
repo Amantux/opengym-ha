@@ -5,16 +5,17 @@
 // its own "ask before it goes" sheet never shows. But the AI that answers is Home Assistant's AI
 // Task entity, which may be a cloud service. The add-on's gateway therefore keeps its own yes per
 // profile and refuses Coach requests without one; this script is where a person gives it, or takes
-// it back. The gateway acts for the Home Assistant user ingress names, never for an id sent from
-// here.
+// it back. The gateway acts for the Home Assistant user ingress names or, on openGym's own address
+// with direct access, for the signed-in openGym session; never for an id sent from here.
 //
 // The sheet opens on the Coach screen until it is answered; "Not now" holds it back until the
 // next visit to openGym. The small "Home Assistant AI" chip on the Coach screen opens it again,
-// to read where the data goes or to withdraw. Outside ingress it does nothing; if anything here
-// fails the app goes on as if this script were not there. Labels are English only.
+// to read where the data goes or to withdraw. It works the same from the sidebar and on openGym's
+// own address (its requests are relative); if anything here fails the app goes on as if this
+// script were not there. Labels are English only.
 (function () {
   'use strict';
-  if (!/^\/api\/hassio_ingress\/[^/]+\//.test(location.pathname) || window.opengymAiConsent) return;
+  if (window.opengymAiConsent) return;
   window.opengymAiConsent = true;
 
   var ROUTE = 'og-ha/v1/coach-consent';

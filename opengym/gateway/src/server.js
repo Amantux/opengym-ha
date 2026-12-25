@@ -68,6 +68,9 @@ const port = env.GATEWAY_PORT ? Number(env.GATEWAY_PORT) : 8099;
 const coachOn = readCoachOption(optionsFile);
 const coach = createCoach({ enabled: coachOn, stateDir, internal, apiUrl, baseUrl: `http://127.0.0.1:${port}${LLM_PATH}` });
 const consent = createAiConsent({ stateDir });
+if (coachOn) {
+  console.log(`openGym gateway: Coach: requests go to Home Assistant's AI only for profiles that agreed to it in the Coach screen (${consent.count()} so far); everyone else is asked when they next open the Coach`);
+}
 const llm = createLlmBridge({ enabled: coachOn, key: coach.key, profileFor: handle => internal.coachProfile(handle), consent });
 // openGym may still be starting, or have no admin profile yet.
 coach.reconcile();

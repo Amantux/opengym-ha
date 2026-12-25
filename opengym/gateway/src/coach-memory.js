@@ -200,7 +200,7 @@ export function readDocs(dir) {
 }
 
 /** GET /api/me with the browser's own session cookie only -> the profile id, or null. */
-function sessionProfile(apiUrl, cookie, timeoutMs = 5_000) {
+export function sessionProfile(apiUrl, cookie, timeoutMs = 5_000) {
   return new Promise((resolve, reject) => {
     if (!cookie) return resolve(null);
     const req = http.request(new URL('/api/me', apiUrl), { method: 'GET', headers: { Cookie: cookie }, timeout: timeoutMs }, res => {

@@ -59,8 +59,9 @@ async function page({ href = `${INGRESS}#/coach`, coach = { enabled: true, provi
   return { body, sheet, button, posts, session };
 }
 
-test('outside ingress, or with the Coach on another provider, nothing is added', async () => {
-  assert.equal((await page({ href: 'http://localhost:8099/#/coach' })).body.children.length, 0);
+test('on openGym\'s own address too; with the Coach on another provider, nothing is shown', async () => {
+  const direct = await page({ href: 'http://localhost:8099/#/coach' });
+  assert.match(words(direct.sheet()), /Chat \(OpenAI\)/, 'direct access asks as well');
   const elsewhere = await page({ coach: { enabled: true, provider: 'openai' } });
   assert.equal(elsewhere.sheet(), null);
 });

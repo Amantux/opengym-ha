@@ -95,6 +95,38 @@ def _integration_name(hass: HomeAssistant, domain: str) -> str:
         return domain
 
 
+def _platform_of(hass: HomeAssistant, entity_id: str) -> str:
+    entry = er.async_get(hass).async_get(entity_id)
+    return entry.platform if entry else ""
+
+
+# What the gateway is told, by kind; the detail stays in Home Assistant's own log.
+ERROR_UNAVAILABLE = "the AI Task entity is not available"
+ERROR_CHANGED = "the AI Task entity is no longer the one agreed to"
+ERROR_TIMEOUT = "the AI task took too long"
+ERROR_FAILED = "the AI task failed; see the Home Assistant log"
+
+
+def unavailable_reason(hass: HomeAssistant, request: dict[str, Any]) -> str | None:
+    """Why `request` cannot run on exactly the entity it names, or None when it can.
+
+    A job of the add-on names its entity and that entity's integration
+    (`platform`): the one the person agreed to. It runs on that entity or not
+    at all, never on whatever Home Assistant would pick instead.
+    """
+    target = request.get("model")
+    pinned = "platform" in request
+    if target is None:
+        if pinned or request.get("profile") is not None:
+            return ERROR_UNAVAILABLE
+        target = preferred_entity(hass)
+    if target not in ai_task_entities(hass):
+        return ERROR_UNAVAILABLE
+    if pinned and _platform_of(hass, target) != request.get("platform"):
+        return ERROR_CHANGED
+    return None
+
+
 def ai_task_backends(hass: HomeAssistant, entity_ids: list[str]) -> list[dict[str, str]]:
     """Each entity with who provides it, for the add-on's consent sheet.
 
@@ -102,11 +134,9 @@ def ai_task_backends(hass: HomeAssistant, entity_ids: list[str]) -> list[dict[st
     so a person can tell where their data would go; the platform is what makes
     a yes for one integration's entity no yes for another's.
     """
-    registry = er.async_get(hass)
     backends = []
     for entity_id in entity_ids:
-        entry = registry.async_get(entity_id)
-        platform = entry.platform if entry else ""
+        platform = _platform_of(hass, entity_id)
         state = hass.states.get(entity_id)
         name = state.name if state is not None and isinstance(state.name, str) and state.name else entity_id
         provider = _integration_name(hass, platform) if platform else ""
@@ -221,11 +251,10 @@ async def _answer(
     entry: OpenGymConfigEntry | None = None,
 ) -> None:
     answer: dict[str, Any] = {"id": request.get("id")}
-    # Nothing to run it on (an entity removed, no preferred one set): the add-on tells openGym
-    # this may pass, rather than that the AI refused.
-    target = request.get("model") or preferred_entity(hass)
-    if target not in ai_task_entities(hass):
-        answer.update(error="there is no AI Task entity to use", kind="unavailable")
+    # Nothing to run it on, or not the entity agreed to: the add-on tells openGym this may pass
+    # (its next poll reports what changed), rather than that the AI refused, and nothing runs.
+    if (why := unavailable_reason(hass, request)) is not None:
+        answer.update(error=why, kind="unavailable")
         await _post(client, answer)
         return
     try:
@@ -235,12 +264,14 @@ async def _answer(
             )
             answer["text"] = await _generate(hass, request, context)
     except HomeAssistantError as err:
-        answer["error"] = str(err)[:200]
+        # The AI integration's own words can name accounts or keys: Home Assistant's log only.
+        _LOGGER.warning("The AI task for the openGym Coach failed: %s", err)
+        answer["error"] = ERROR_FAILED
     except TimeoutError:
-        answer.update(error="the AI task took too long", kind="timeout")
+        answer.update(error=ERROR_TIMEOUT, kind="timeout")
     except Exception:
         _LOGGER.exception("The AI task for the openGym Coach failed")
-        answer["error"] = "the AI task failed; see the Home Assistant log"
+        answer["error"] = ERROR_FAILED
     await _post(client, answer)
 
 
