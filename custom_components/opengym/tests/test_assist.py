@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -513,6 +514,37 @@ async def test_shared_right_pin_resets_the_count(hass, gym, aioclient_mock):
             hass, assist.SHARED_API_ID, None, "get_training_summary", profile="Sam", pin="1234"
         )
         assert not err, data
+
+
+async def test_shared_right_pin_for_one_profile_keeps_anothers_count(hass, gym, aioclient_mock):
+    _share(hass, gym, allowed=[SAM["id"], ALEX["id"]], pins={SAM["id"]: "1234", ALEX["id"]: "5678"})
+    for _ in range(assist.PIN_ATTEMPTS - 1):
+        await _call(hass, assist.SHARED_API_ID, None, "list_gyms", profile="Sam", pin="9")
+    err, data = await _call(
+        hass, assist.SHARED_API_ID, None, "get_training_summary", profile="Alex", pin="5678"
+    )
+    assert not err, data
+    # Alex's right PIN did not reset Sam's four failures: the fifth locks Sam out.
+    err, data = await _call(hass, assist.SHARED_API_ID, None, "list_gyms", profile="Sam", pin="9")
+    assert err and data == {"error": assist.PIN_LOCKED}
+
+
+async def test_shared_pin_lockout_lasts_exactly_10_minutes(hass, gym, aioclient_mock, freezer):
+    _share(hass, gym, allowed=[SAM["id"]], pins={SAM["id"]: "1234"})
+    for _ in range(5):
+        await _call(hass, assist.SHARED_API_ID, None, "list_gyms", profile="Sam", pin="9")
+
+    async def right_pin() -> dict:
+        return (
+            await _call(
+                hass, assist.SHARED_API_ID, None, "get_training_summary", profile="Sam", pin="1234"
+            )
+        )[1]
+
+    freezer.tick(timedelta(minutes=9, seconds=59))
+    assert await right_pin() == {"error": assist.PIN_LOCKED}
+    freezer.tick(timedelta(seconds=1))
+    assert (await right_pin())["profile_name"] == "Sam"
 
 
 async def test_shared_system_user_gets_its_own_refusal(hass, gym, aioclient_mock):
