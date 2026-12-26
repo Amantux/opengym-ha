@@ -16,3 +16,16 @@ pytest-homeassistant-custom-component==0.13.181
 #   lingering-thread check reports as a test error.
 josepy<2
 pycares<4.9
+# Direct non-stdlib imports of the test suite, declared so no test-only
+# import leans on a package this file does not name (import audit 2026-12-26,
+# task t_33e00010: the suite imports these by name, directly or through the
+# integration modules it exercises). Versions are deliberately not restated:
+# the harness pin above governs them through homeassistant's own metadata
+# (0.13.181 requires homeassistant==2024.11.0), and an unpinned line can
+# never conflict with a harness bump.
+# pytest_homeassistant_custom_component is named above.
+homeassistant
+aiohttp
+voluptuous
+PyYAML
+pytest
