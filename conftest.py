@@ -29,16 +29,26 @@ import types
 import pytest
 
 _TESTS = "custom_components/opengym/tests"
-# Test modules that import Home Assistant or its harness at module scope
-# (test_const.py is deliberately absent: it is pure, and the reason this
-# file exists — a bare run keeps a real test instead of only reporting that
-# the rest was skipped). A new Home Assistant test belongs in this list.
+# Test modules that import Home Assistant or its harness at module scope,
+# directly or through an integration module they import (test_training via
+# training.py -> homeassistant.core). test_const.py is deliberately absent:
+# it is pure, and the reason this file exists — a bare run keeps a real test
+# instead of only reporting that the rest was skipped. A new Home Assistant
+# test belongs in this list.
 _HARNESS_MODULES = (
+    f"{_TESTS}/test_assist.py",
+    f"{_TESTS}/test_binary_sensor.py",
+    f"{_TESTS}/test_calendar.py",
+    f"{_TESTS}/test_coach_context.py",
     f"{_TESTS}/test_config_flow.py",
     f"{_TESTS}/test_coordinator.py",
     f"{_TESTS}/test_diagnostics.py",
+    f"{_TESTS}/test_gym_services.py",
+    f"{_TESTS}/test_llm.py",
     f"{_TESTS}/test_sensor.py",
     f"{_TESTS}/test_services.py",
+    f"{_TESTS}/test_shared_devices_flow.py",
+    f"{_TESTS}/test_training.py",
 )
 
 
@@ -67,6 +77,25 @@ if not _harness_installed():
     def enable_custom_integrations():
         """Stand-in for the harness fixture the tests/conftest.py autouse uses."""
         yield
+
+    @pytest.fixture
+    def aioclient_mock():
+        """Stand-in for the second harness fixture that autouse chain.
+
+        tests/conftest.py's ``empty_calendar_by_default`` wraps
+        ``aioclient_mock.match_request`` for every test, harness or not. The
+        pure tests never make an HTTP call, so the stand-in only has to
+        survive that wrap; any call through it fails loudly instead of
+        pretending to be a mock server.
+        """
+
+        class _BareAiohttpClientMock:
+            async def match_request(self, method, url, **kwargs):
+                raise AssertionError(
+                    "no HTTP in the bare run — install the harness (see header)"
+                )
+
+        yield _BareAiohttpClientMock()
 
     def pytest_report_header(config: pytest.Config) -> str:
         return (

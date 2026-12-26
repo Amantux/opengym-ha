@@ -35,14 +35,19 @@ def empty_calendar_by_default(aioclient_mock):
     (config flow, services, ...) have nothing to say about. A test's own mock
     still wins: this only answers what would otherwise be "No mock registered".
     Sessions bind ``match_request`` when they are created, after this fixture.
-    """
-    from pytest_homeassistant_custom_component.test_util.aiohttp import (
-        AiohttpClientMockResponse,
-    )
 
+    The harness-only import lives inside the wrapper, not at fixture level:
+    a bare pytest run (no pytest-homeassistant-custom-component installed)
+    sets this fixture up for the pure tests too, and the wrapper is the only
+    place that needs the class — see the root conftest.py.
+    """
     original = aioclient_mock.match_request
 
     async def match_request(method, url, **kwargs):
+        from pytest_homeassistant_custom_component.test_util.aiohttp import (
+            AiohttpClientMockResponse,
+        )
+
         try:
             return await original(method, url, **kwargs)
         except AssertionError:
