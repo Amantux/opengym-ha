@@ -375,14 +375,23 @@ limits, temperature and tools are not passed on.
   `profile: null` is refused. A line inside any message that starts `===` gets a space in front,
   so no text can pass as one of the sections; `profile` is read from the original request.
 
+- **Backup** (`backup` of the last poll): asked once, with the same instructions, when the first
+  AI fails in any way, is unavailable, or has not answered in 5 minutes. Only with the profile's
+  own yes to that backend too (checked when the request arrives and again at the hand-out);
+  without one the request behaves as if there were no backup. Never the first entity itself; with
+  no preferred entity the backup is the first one. Repairs go to whichever AI gave the answer. If
+  both fail it is `503` when either failure was a passing one, else `422`. "Test the Coach" uses
+  the backup too. The add-on log names both entities each time the backup is asked.
+
 **Home Assistant side** (integration token, any peer):
 - `POST /ha/v1/llm/poll {"entities": [ai_task ids], "backends": [{"entity_id", "platform",
-  "label"}], "preferred": entity id | null}` → `{"enabled", "request": null |
+  "label"}], "preferred": entity id | null, "backup": entity id | null}` → `{"enabled", "request": null |
   {"id", "model": entity id | null, "instructions", "profile": profile id | null}}`, held up to
   25 s. Off: at once. `backends` names each entity with the integration that provides it (entity
   registry platform; label `<friendly name> (<integration name>)`, at most 120 characters, one
-  line); `preferred` is the AI tasks preference. An older integration sends neither: then no
-  request is sent (no backend, `503`). `profile` is whose request it is: the handle in the user
+  line); `preferred` is the AI tasks preference. `backup` is the entry option
+  `coach_backup`. An older integration sends no `backends`: then no request is sent (no backend,
+  `503`, whose message says to restart Home Assistant). `profile` is whose request it is: the handle in the user
   message of the ORIGINAL request, read only from upstream's own layout (`prompt.js`
   `buildPromptParts`: exactly one user message starting `## Payload`, a ```` ```json ```` fence,
   the payload as one line of JSON, parsed whole, its `meta.profile`), looked up with
@@ -395,17 +404,20 @@ limits, temperature and tools are not passed on.
   integration's; a job with a `profile` and no `model`: it runs on exactly that entity or not at
   all) or `"timeout"` (the integration's 570 s limit). `error` is a fixed sentence per case; the AI
   integration's own words go to Home Assistant's log only.
-- The request also carries `"platform"` when the gateway pinned it (above).
+- The request also carries `"platform"` when the gateway pinned it (above), and `"timeout"`
+  (seconds) when there is a backup to ask after it: the integration then stops that AI task at the
+  shorter of this and its own 570 s.
 
 **Page side** (`gateway/web/ha-ai-consent.js`): `GET /og-ha/v1/coach-consent` → `{"enabled",
 "backend": {"key", "label"} | null, "consented", "record": {"consented_at", "backend_label"} |
-null}` for the caller's own profile: from the ingress peer, the Home Assistant user ingress names
+null, "backup": {"key", "label", "consented"} | null, "outdated": true when the integration is too
+old to report backends}` for the caller's own profile: from the ingress peer, the Home Assistant user ingress names
 (`X-Remote-User-Id`, through `POST /internal/ha-session`; none → `401`, a disabled profile →
 `403`); from any other peer with direct access on, upstream's `GET /api/me` asked with the
 request's `Cookie` only (as §6.6; none → `401`; direct access off → `403`). A profile id in the
 request is never read. `POST` the same path, `Content-Type: application/json`, `Sec-Fetch-Site`
 absent or `same-origin`, and without it an `Origin`, when sent, of this host (else `403`):
-`{"action": "agree", "backend_key"}` (`409` when that is no longer the backend) or `{"action":
+`{"action": "agree", "backend_key", "backup_key"?}` (`409` when either is no longer what it was) or `{"action":
 "withdraw"}` (every yes of the profile); `500` `{"error": "Could not save your answer; try
 again."}` when it could not be written. The add-on log says at start how many profiles have
 agreed, and once an hour per profile id when a request was held back for consent. The page

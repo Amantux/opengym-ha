@@ -46,6 +46,7 @@
         "title": "openGym options",
         "menu_options": {
           "coach_context": "Home Assistant readings for the AI Coach",
+          "coach_backup": "Backup AI for the Coach",
           "shared_devices": "Shared voice devices"
         }
       },
@@ -62,6 +63,13 @@
         "description": "Pick entities whose current readings (sleep, resting heart rate, HRV, steps, a readiness score, ...) are added to what openGym's AI Coach is told when **{profile}** asks it, so it can adapt the day's plan. They go with this profile's Coach requests only, never with another profile's. Only the entities you pick are read, and only their state, unit, name and when they last changed (at most 20).\n\n**These readings are sent to whichever AI your AI Task entity uses.** Leave the list empty to send none.",
         "data": {
           "entities": "Entities"
+        }
+      },
+      "coach_backup": {
+        "title": "Backup AI for the Coach",
+        "description": "The AI Task entity openGym's AI Coach asks when the first one fails, is not available or takes longer than 5 minutes. Pick one from **another AI provider**: a second model at the same provider is usually down at the same time.\n\nPreferred now: {preferred}\n\n**The same training data goes to the backup**, so each person agrees to it in the Coach before it is used for them. Leave this empty for no backup. If nothing else is listed, add an AI task under one of your AI integrations first.",
+        "data": {
+          "coach_backup": "Backup AI Task entity"
         }
       },
       "shared_devices": {
@@ -107,6 +115,8 @@
       "no_shared_profiles": "No profile can be named on a shared device yet, so there is nobody to give a PIN. Choose who can be named first."
     },
     "error": {
+      "backup_is_preferred": "That is already the preferred AI Task entity. Pick another one, or leave this empty.",
+      "backup_cannot_write": "That AI Task entity cannot write text. Pick another one.",
       "bind_incomplete": "Pick both a voice device and the person it acts for (or neither, to only untie devices).",
       "pick_profile": "Pick one of the profiles that can be named on a shared device.",
       "pin_and_clear": "Either enter a new PIN or remove the PIN, not both.",

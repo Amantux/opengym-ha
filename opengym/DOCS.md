@@ -468,6 +468,15 @@ Assistant connects.
 
 - The Coach uses your **preferred** AI Task entity. To use another, pick it as the model in the
   Coach settings.
+- **A backup AI** is optional: **Settings → Devices & services → openGym → Configure → Backup AI
+  for the Coach**. It is asked when the first AI fails, is not available or has not answered in 5
+  minutes. Pick an entity from another provider: two models at one provider are usually down
+  together. The training data then goes to the backup as well, so each person is asked to agree to
+  it the next time they open the Coach; until they do, only the first AI is asked for them. The
+  add-on log says each time the backup was asked.
+- If the Coach says Home Assistant is **still running an older openGym integration**, restart Home
+  Assistant: the add-on has updated the integration's files, but Home Assistant loads them only at
+  a restart.
 - **Where your data goes:** to whichever AI that entity uses; if it is a cloud service, the
   training data goes to that service, at its price. openGym itself does not ask about this path
   (it only sees the add-on, at `127.0.0.1`, and treats that as local), so **the add-on asks

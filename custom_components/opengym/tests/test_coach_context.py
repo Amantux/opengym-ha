@@ -189,7 +189,7 @@ async def test_options_flow_one_profile_goes_straight_to_its_entities(hass, aioc
     entry = await _entry(hass, aioclient_mock, [ALEX], None)
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["coach_context", "shared_devices"]
+    assert result["menu_options"] == ["coach_context", "coach_backup", "shared_devices"]
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "coach_context"}
     )
@@ -264,7 +264,7 @@ async def test_serve_loop_attaches_only_the_requesting_profiles_readings(hass, a
     told: dict[str, str] = {}
     done = asyncio.Event()
 
-    async def poll(self, entities, backends=None, preferred=None):
+    async def poll(self, entities, backends=None, preferred=None, backup=None):
         if queue:
             return queue.pop()
         await asyncio.sleep(3600)

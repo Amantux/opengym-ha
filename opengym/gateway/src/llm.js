@@ -35,11 +35,17 @@ const FINAL = 422;
 const NOT_CONNECTED = 'Home Assistant is not asking for work yet. Check that the openGym integration is set up and up to date (restart Home Assistant after an add-on update), then try again in a minute.';
 const NO_AI_TASK = 'Home Assistant has no AI Task entity. Add one of its AI integrations (Settings, Devices & services) with an AI task, on Home Assistant 2025.7 or newer.';
 const NO_BACKEND = 'Home Assistant has not said which AI Task entity it would use. Set a preferred one under Settings, System, AI tasks, and keep the openGym integration up to date.';
+const OUTDATED = 'Home Assistant is still running an older openGym integration than this add-on. Restart Home Assistant (Settings, System, Restart Home Assistant), then try again.';
 const NOT_ASKED = 'Home Assistant AI: not agreed to for this profile yet. Open the Coach in openGym to read where it sends your data, and agree there.';
 // How often the add-on log says that a profile's requests are held back for its consent.
 const REFUSAL_LOG_MS = 60 * 60_000;
 const OPENGYM_DOWN = 'openGym could not say whose request this is; try again in a minute.';
 const TIMED_OUT = 'Home Assistant did not answer in time';
+// With a backup, how long the first AI may take before the backup is asked: half of openGym's ten
+// minutes, so the backup gets the other half. How much longer than the integration's own limit
+// the gateway waits to hear of it.
+const FIRST_MS = 5 * 60_000;
+const GRACE_MS = 5_000;
 
 // "Test the Coach" (upstream api/coach/jobs.js testRun): the one request with no profile behind
 // it, and nothing of anybody's in it. Matched whole, so nothing else passes as one.
@@ -124,9 +130,10 @@ const apiError = (res, status, message) => sendJson(res, status, { error: { mess
  * never handed to Home Assistant.
  * `holdMs` / `staleMs` / `answerMs` / `repairMs` are injectable for tests. `answerMs` is longer
  * than upstream's own ten-minute job budget (jobs.js TIMEOUT_MS), so it is upstream that gives up
- * first and says "took too long"; `repairMs` is when the add-on stops starting repair rounds.
+ * first and says "took too long"; `repairMs` is when the add-on stops starting repair rounds;
+ * `firstMs` is how long the first AI has when there is a backup to ask after it.
  */
-export function createLlmBridge({ enabled, key, profileFor = async () => null, consent = null, holdMs = 25_000, staleMs = 60_000, answerMs = 10.5 * 60_000, repairMs = 8 * 60_000, minRepairMs = 30_000, now = () => Date.now(), log = console }) {
+export function createLlmBridge({ enabled, key, profileFor = async () => null, consent = null, holdMs = 25_000, staleMs = 60_000, answerMs = 10.5 * 60_000, repairMs = 8 * 60_000, minRepairMs = 30_000, firstMs = FIRST_MS, graceMs = GRACE_MS, now = () => Date.now(), log = console }) {
   const queue = [];                 // jobs not yet handed to Home Assistant
   const jobs = new Map();           // id -> job, until answered or given up
   const pollers = new Set();        // held polls, waiting for a job
@@ -236,13 +243,21 @@ export function createLlmBridge({ enabled, key, profileFor = async () => null, c
     // resolve when it runs), and the yes is asked again before every hand-out, repairs included.
     const testRun = isTestRun(body);
     const backend = consent?.backendFor(entity) || null;
-    if (!backend && !testRun) return apiError(res, PASSING, NO_BACKEND);
+    const noBackend = () => (consent?.outdated?.() ? OUTDATED : NO_BACKEND);
+    if (!backend && !testRun) return apiError(res, PASSING, noBackend());
     const agreed = backend ? backendKey(backend) : undefined;
     const gate = testRun ? () => true : () => !!consent?.allows(profile, entity, agreed);
     // Passing, not final: an automatic review runs again 15 minutes later, so it goes ahead once
     // the person agrees, rather than counting as that round's review. Refused before any work.
     if (!gate()) { logRefusal(profile); return apiError(res, PASSING, NOT_ASKED); }
     const pinned = backend ? { model: backend.entity_id, platform: backend.platform } : { model: entity };
+
+    // The backup, only with this person's yes to it as well (a test run carries nobody's data).
+    // Null: the first AI is the only one, and has all the time there is.
+    const second = (backend && consent?.backupFor?.(entity)) || null;
+    const secondKey = second ? backendKey(second) : undefined;
+    const backupGate = testRun ? () => true : () => !!consent?.allowsBackup?.(profile, entity, secondKey);
+    let spare = second && backupGate() ? { gate: backupGate, pinned: { model: second.entity_id, platform: second.platform } } : null;
 
     const format = body.response_format;
     const wantsJson = format?.type === 'json_schema' || format?.type === 'json_object';
@@ -264,14 +279,33 @@ export function createLlmBridge({ enabled, key, profileFor = async () => null, c
 
     const answers = [];
     let text = instructions;
+    let current = { gate, pinned };
     for (let round = 0; ; round++) {
-      const limit = round === 0 ? answerMs - (now() - started) : Math.min(answerMs, repairMs) - (now() - started);
-      const outcome = await ask({ id: crypto.randomUUID(), ...pinned, instructions: text, profile }, gate, limit, closed);
+      let outcome;
+      if (round === 0) {
+        const left = () => answerMs - (now() - started);
+        // `timeout` (seconds): the integration stops that AI then, so it is not still at work
+        // while the backup answers.
+        const job = { id: crypto.randomUUID(), ...pinned, instructions: text, profile, ...(spare ? { timeout: Math.max(1, Math.round(firstMs / 1000)) } : {}) };
+        outcome = await ask(job, gate, spare ? Math.min(firstMs + graceMs, left()) : left(), closed);
+        if (spare && outcome && !outcome.refused && typeof outcome.text !== 'string') {
+          const why = outcome.timeout || outcome.kind === 'timeout' ? 'did not answer in time' : outcome.kind === 'unavailable' ? 'is not available' : 'failed';
+          log.log(`openGym gateway: Coach: ${pinned.model} ${why}; asking the backup ${spare.pinned.model}`);
+          const other = await ask({ id: crypto.randomUUID(), ...spare.pinned, instructions: text, profile }, spare.gate, left(), closed);
+          // A yes to the backup withdrawn meanwhile leaves the first one's failure to report.
+          // The first one's passing failure stays passing: it may be back on the next try.
+          if (!other || !other.refused) outcome = other?.error && !other.kind && (outcome.timeout || outcome.kind) ? { ...other, kind: 'unavailable' } : other;
+          current = spare;
+        }
+      } else {
+        // Repairs go to whichever AI gave the answer being repaired.
+        outcome = await ask({ id: crypto.randomUUID(), ...current.pinned, instructions: text, profile }, current.gate, Math.min(answerMs, repairMs) - (now() - started), closed);
+      }
       if (!outcome) return;
       if (outcome.refused) {
         if (round > 0) break; // what came back before the no is all that is used
         logRefusal(profile);
-        return apiError(res, PASSING, consent?.backendFor(entity) ? NOT_ASKED : NO_BACKEND);
+        return apiError(res, PASSING, consent?.backendFor(entity) ? NOT_ASKED : noBackend());
       }
       if (round > 0 && typeof outcome.text !== 'string') break; // a repair that failed: use what there is
       if (outcome.timeout || outcome.kind === 'timeout') {
@@ -302,7 +336,7 @@ export function createLlmBridge({ enabled, key, profileFor = async () => null, c
     });
   }
 
-  /** POST /ha/v1/llm/poll {entities, backends, preferred}: held until there is work, or holdMs. */
+  /** POST /ha/v1/llm/poll {entities, backends, preferred, backup}: held until there is work, or holdMs. */
   async function poll(req, res, body) {
     if (!enabled) return sendJson(res, 200, { enabled: false, request: null });
     entities = (Array.isArray(body?.entities) ? body.entities : []).filter(e => typeof e === 'string' && ENTITY_ID.test(e)).slice(0, 50);

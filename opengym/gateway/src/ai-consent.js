@@ -10,6 +10,9 @@
 // integration: point Home Assistant at another and the question is asked again. A profile keeps
 // a yes per backend, so agreeing to one never removes another.
 //
+// A poll may also name a backup entity, asked when the first one gives no answer. It is another
+// place the data goes, so it needs its own yes; without one only the first is ever asked.
+//
 // State: <stateDir>/ai-consent.json, 0600, { version: 2, asked: <entity id> | null, profiles:
 // { <uid>: { <backend key>: { consented_at, backend_label } } } }. `asked` is the entity the
 // Coach last asked for (null: the preferred one), kept so the page names the right one after a
@@ -74,6 +77,8 @@ export function createAiConsent({ stateDir, now = () => Date.now(), log = consol
   }
   let backends = [];
   let preferred = null;
+  let backup = null;
+  let outdated = false; // the last poll named no backends at all: an integration before 0.6.0
   let unsaved = false; // the last write failed: what is in memory is the truth, and is written next
   const listeners = new Set();
   const changed = () => { for (const fn of listeners) { try { fn(); } catch (err) { log.error('openGym gateway: Coach consent: a listener failed', err); } } };
@@ -96,10 +101,19 @@ export function createAiConsent({ stateDir, now = () => Date.now(), log = consol
     }
   }
 
-  /** The backend a request for `model` (null: Home Assistant's preferred one) goes to, or null. */
+  const known = id => (id && backends.find(b => b.entity_id === id)) || null;
+
+  /** The backend a request for `model` (null: Home Assistant's preferred one, or the backup when
+   *  there is no preferred one) goes to first, or null. */
   function backendFor(model) {
-    const id = model || preferred;
-    return (id && backends.find(b => b.entity_id === id)) || null;
+    return known(model || preferred || backup);
+  }
+
+  /** The backend asked when that one gives no answer, or null: none set, or the same one. */
+  function backupFor(model) {
+    const first = backendFor(model);
+    const second = known(backup);
+    return first && second && first.entity_id !== second.entity_id ? second : null;
   }
 
   const yesOf = uid => (typeof uid === 'string' && PROFILE_ID.test(uid) && Object.hasOwn(state.profiles, uid) ? state.profiles[uid] : {});
@@ -108,14 +122,19 @@ export function createAiConsent({ stateDir, now = () => Date.now(), log = consol
   return {
     /** From each poll. Listeners hear about it when where a request would go has changed. */
     report(body) {
-      const before = JSON.stringify([backends, preferred]);
+      const before = JSON.stringify([backends, preferred, backup]);
       backends = backendsFrom(body);
-      const p = body?.preferred;
-      preferred = typeof p === 'string' && backends.some(b => b.entity_id === p) ? p : null;
+      outdated = !Array.isArray(body?.backends);
+      const reported = id => (typeof id === 'string' && backends.some(b => b.entity_id === id) ? id : null);
+      preferred = reported(body?.preferred);
+      backup = reported(body?.backup);
       if (unsaved) save();
-      if (JSON.stringify([backends, preferred]) !== before) changed();
+      if (JSON.stringify([backends, preferred, backup]) !== before) changed();
     },
     backendFor,
+    backupFor,
+    /** Whether Home Assistant still runs an integration too old to say which AI it would use. */
+    outdated: () => outdated,
     /** `fn()` after anything that can turn a yes into a no: a new backend, a withdrawal. */
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     /** From each Coach request: the model it named, null for the preferred entity. */
@@ -132,6 +151,12 @@ export function createAiConsent({ stateDir, now = () => Date.now(), log = consol
       if (!backend || (key !== undefined && key !== backendKey(backend))) return false;
       return Object.hasOwn(yesOf(uid), backendKey(backend));
     },
+    /** The same for the backup of `model`. */
+    allowsBackup(uid, model, key) {
+      const second = backupFor(model);
+      if (!second || (key !== undefined && key !== backendKey(second))) return false;
+      return Object.hasOwn(yesOf(uid), backendKey(second));
+    },
     /** Profiles with at least one yes, for the log. */
     count: () => Object.keys(state.profiles).length,
     /** What the page shows `uid` about the backend a Coach request would go to now. */
@@ -140,18 +165,25 @@ export function createAiConsent({ stateDir, now = () => Date.now(), log = consol
       const yes = yesOf(uid);
       const mine = backend && Object.hasOwn(yes, backendKey(backend)) ? yes[backendKey(backend)] : null;
       const r = mine || latest(yes);
+      const second = backupFor(state.asked);
       return {
         backend: backend ? { key: backendKey(backend), label: backend.label } : null,
+        backup: second ? { key: backendKey(second), label: second.label, consented: Object.hasOwn(yes, backendKey(second)) } : null,
+        outdated,
         consented: !!mine,
         record: r ? { consented_at: r.consented_at, backend_label: r.backend_label } : null,
       };
     },
-    /** A yes for the backend the person was shown (`key`). -> 'ok' | 'changed' | 'unsaved'. */
-    agree(uid, key) {
-      const backend = backendFor(state.asked);
-      if (!PROFILE_ID.test(uid) || !backend || key !== backendKey(backend)) return 'changed';
+    /** A yes for the backend the person was shown (`key`) and, when the sheet showed one, the
+     *  backup (`second`). A yes already given keeps its date. -> 'ok' | 'changed' | 'unsaved'. */
+    agree(uid, key, second = null) {
+      const shown = [[key, backendFor(state.asked)], ...(second === null ? [] : [[second, backupFor(state.asked)]])];
+      if (!PROFILE_ID.test(uid) || shown.some(([k, b]) => !b || k !== backendKey(b))) return 'changed';
       const before = state;
-      state = { ...state, profiles: { ...state.profiles, [uid]: { ...yesOf(uid), [key]: { consented_at: new Date(now()).toISOString(), backend_label: backend.label } } } };
+      const mine = yesOf(uid);
+      const given = Object.fromEntries(shown.filter(([k]) => !Object.hasOwn(mine, k))
+        .map(([k, b]) => [k, { consented_at: new Date(now()).toISOString(), backend_label: b.label }]));
+      state = { ...state, profiles: { ...state.profiles, [uid]: { ...mine, ...given } } };
       if (save()) return 'ok';
       state = before; // never a yes that is not on disk
       return 'unsaved';
@@ -172,11 +204,10 @@ export function createAiConsent({ stateDir, now = () => Date.now(), log = consol
 // Never one the browser names.
 export const AI_CONSENT_PATH = '/og-ha/v1/coach-consent';
 
-/** GET: what to show. POST {action: 'agree', backend_key} or {action: 'withdraw'}. */
 const sameHost = (origin, host) => { try { return new URL(origin).host === String(host || ''); } catch { return false; } };
 const UNSAVED = { error: 'Could not save your answer; try again.' };
 
-/** GET: what to show. POST {action: 'agree', backend_key} or {action: 'withdraw'}. `uid` is the
+/** GET: what to show. POST {action: 'agree', backend_key, backup_key?} or {action: 'withdraw'}. `uid` is the
  *  caller's own profile, from ingress or (direct access) its own openGym session. */
 export async function aiConsentRoute(req, res, uid, { store, enabled }) {
   const show = () => ({ enabled: !!enabled, ...store.view(uid) });
@@ -203,7 +234,8 @@ export async function aiConsentRoute(req, res, uid, { store, enabled }) {
     return sendJson(res, 200, show());
   }
   if (body?.action === 'agree' && enabled) {
-    const out = store.agree(uid, typeof body.backend_key === 'string' ? body.backend_key : '');
+    const second = body.backup_key === undefined || body.backup_key === null ? null : String(body.backup_key);
+    const out = store.agree(uid, typeof body.backend_key === 'string' ? body.backend_key : '', second);
     if (out === 'changed') return sendJson(res, 409, { error: 'Home Assistant now uses another AI; read the new one first', ...show() });
     if (out !== 'ok') return sendJson(res, 500, { ...UNSAVED, ...show() });
     return sendJson(res, 200, show());

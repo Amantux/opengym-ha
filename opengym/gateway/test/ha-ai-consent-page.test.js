@@ -98,3 +98,32 @@ test('no backend: Agree cannot be pressed; a failing network breaks nothing', as
   const off = await page({ failFetch: true });
   assert.equal(off.sheet(), null);
 });
+
+test('with a backup: the sheet names both, and Agree sends both', async () => {
+  const backup = { key: 'ai_task.spare|ollama', label: 'Spare (Ollama)', consented: false };
+  const p = await page({ consent: { enabled: true, backend: BACKEND, backup, consented: false, record: null } });
+  assert.match(words(p.sheet()), /Chat \(OpenAI\)[\s\S]*backup: [\s\S]*Spare \(Ollama\)/);
+  p.button('Agree').click();
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(p.posts[0].body)), { action: 'agree', backend_key: BACKEND.key, backup_key: backup.key });
+});
+
+test('a backup added later is asked about once per visit; Not now keeps the first AI', async () => {
+  const backup = { key: 'ai_task.spare|ollama', label: 'Spare (Ollama)', consented: false };
+  const consent = { enabled: true, backend: BACKEND, backup, consented: true, record: { consented_at: '2026-12-01T10:00:00Z', backend_label: BACKEND.label } };
+  const p = await page({ consent });
+  assert.match(words(p.sheet()), /Also use a backup AI/);
+  assert.ok(p.button('Withdraw consent'), 'and withdrawing stays possible');
+  p.button('Not now').click();
+  assert.equal(p.sheet(), null);
+  assert.equal(p.session.get('og_ai_consent_later'), '1');
+  assert.equal(p.posts.length, 0);
+  const done = await page({ consent: { ...consent, backup: { ...backup, consented: true } } });
+  assert.equal(done.sheet(), null, 'nothing to ask');
+});
+
+test('an integration older than the add-on: the sheet says to restart Home Assistant', async () => {
+  const p = await page({ consent: { enabled: true, backend: null, backup: null, outdated: true, consented: false, record: null } });
+  assert.match(words(p.sheet()), /Restart Home Assistant/);
+  assert.equal(p.button('Agree').disabled, true);
+});
