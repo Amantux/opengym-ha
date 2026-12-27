@@ -239,13 +239,18 @@ test('the test prompt and system prompt are upstream\'s own, word for word', asy
   assert.equal(isTestRun(sent), true);
 });
 
-test('no backend reported (an older integration, no preferred entity): passing, and nothing sent', async () => {
-  const g = await gated({ pollBody: { entities: ['ai_task.openai'] } });
-  g.consent.agree('uidA', 'ai_task.openai|openai_conversation');
-  const r = await g.send(chatOf('AAAAAAAAAAAAAAAA'));
-  assert.deepEqual([r.status, r.reached], [503, false]);
-  assert.match(r.message, /has not said which AI Task entity/);
-  assert.equal(classifyFailure({ text: `${r.status} ${r.message}` }), 'outage');
+test('no backend reported (an older integration, no preferred entity): passing, nothing sent, and which it is', async () => {
+  for (const [pollBody, says] of [
+    [{ entities: ['ai_task.openai'] }, /older openGym integration.*Restart Home Assistant/],
+    [report([OPENAI], null), /has not said which AI Task entity/],
+  ]) {
+    const g = await gated({ pollBody });
+    g.consent.agree('uidA', 'ai_task.openai|openai_conversation');
+    const r = await g.send(chatOf('AAAAAAAAAAAAAAAA'));
+    assert.deepEqual([r.status, r.reached], [503, false]);
+    assert.match(r.message, says);
+    assert.equal(classifyFailure({ text: `${r.status} ${r.message}` }), 'outage');
+  }
 });
 
 /* ---------- the page's routes ---------- */
@@ -270,7 +275,7 @@ async function page({ peer = INGRESS_PEER, enabled = true } = {}) {
 test('the page agrees and withdraws for the ingress user\'s own profile only', async () => {
   const p = await page();
   const first = json(await p.call('GET', 'ha-one'));
-  assert.deepEqual(first, { enabled: true, backend: { key: 'ai_task.openai|openai_conversation', label: 'OpenAI AI Task (OpenAI)' }, consented: false, record: null });
+  assert.deepEqual(first, { enabled: true, backend: { key: 'ai_task.openai|openai_conversation', label: 'OpenAI AI Task (OpenAI)' }, backup: null, outdated: false, consented: false, record: null });
   json(await p.call('GET', 'ha-two')); // u2
   const agreed = await p.call('POST', 'ha-one', { action: 'agree', backend_key: first.backend.key, profile: 'u2' });
   assert.equal(agreed.status, 200);

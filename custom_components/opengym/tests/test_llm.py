@@ -111,8 +111,8 @@ async def test_add_on_entry_runs_a_request_until_unloaded(hass, aioclient_mock):
     polled: list[tuple] = []
     queue = [{"enabled": True, "request": {"id": "a", "instructions": "Plan", "model": "ai_task.chat"}}]
 
-    async def poll(self, entities, backends=None, preferred=None):
-        polled.append((entities, backends, preferred))
+    async def poll(self, entities, backends=None, preferred=None, backup=None):
+        polled.append((entities, backends, preferred, backup))
         if queue:
             return queue.pop()
         asked.set()
@@ -134,4 +134,53 @@ async def test_add_on_entry_runs_a_request_until_unloaded(hass, aioclient_mock):
             await answered.wait()
             await asked.wait()
         assert await hass.config_entries.async_unload(entry.entry_id)
-    assert polled[0] == (["ai_task.chat"], [{"entity_id": "ai_task.chat", "platform": "", "label": "chat"}], None)
+    assert polled[0] == (["ai_task.chat"], [{"entity_id": "ai_task.chat", "platform": "", "label": "chat"}], None, None)
+
+
+def test_time_limit_is_the_add_ons_when_shorter():
+    assert llm._time_limit({}) == llm._TASK_TIMEOUT
+    assert llm._time_limit({"timeout": 300}) == 300
+    for odd in (0, -1, True, "300", None, 10**9):
+        assert llm._time_limit({"timeout": odd}) == llm._TASK_TIMEOUT
+
+
+async def test_backup_is_picked_in_the_options_and_reported(hass, aioclient_mock):
+    aioclient_mock.get(SUMMARY_URL, json=summary())
+    hass.states.async_set("ai_task.chat", "unknown", WRITES)
+    hass.states.async_set("ai_task.spare", "unknown", WRITES)
+    hass.states.async_set("ai_task.draws", "unknown", {ATTR_SUPPORTED_FEATURES: 4})
+    backups: list[str | None] = []
+
+    async def poll(self, entities, backends=None, preferred=None, backup=None):
+        backups.append(backup)
+        await asyncio.sleep(0.01)
+        return {"enabled": True, "request": None}
+
+    async def pick(value):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"next_step_id": "coach_backup"}
+        )
+        assert result["step_id"] == "coach_backup"
+        return await hass.config_entries.options.async_configure(result["flow_id"], value)
+
+    with (
+        patch("custom_components.opengym.coordinator.OpenGymClient.async_llm_poll", poll),
+        patch("custom_components.opengym.config_flow.preferred_entity", return_value="ai_task.chat"),
+    ):
+        entry = make_entry(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        assert (await pick({"coach_backup": "ai_task.chat"}))["errors"] == {
+            "coach_backup": "backup_is_preferred"
+        }
+        assert (await pick({"coach_backup": "ai_task.draws"}))["errors"] == {
+            "coach_backup": "backup_cannot_write"
+        }
+        assert (await pick({"coach_backup": "ai_task.spare"}))["type"] == "create_entry"
+        assert entry.options["coach_backup"] == "ai_task.spare"
+        await asyncio.sleep(0.05)
+        assert backups[0] is None
+        assert backups[-1] == "ai_task.spare", "read at each poll, without a reload"
+        await pick({})
+        assert "coach_backup" not in entry.options
+        assert await hass.config_entries.async_unload(entry.entry_id)

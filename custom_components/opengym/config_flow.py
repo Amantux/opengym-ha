@@ -45,6 +45,7 @@ from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 from .const import (
     ADDON_UNIQUE_ID,
     CONF_ADDON_SLUG,
+    CONF_COACH_BACKUP,
     CONF_COACH_CONTEXT,
     CONF_HOST,
     CONF_PORT,
@@ -56,6 +57,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import OpenGymAuthError, OpenGymClient, OpenGymError, base_url
+from .llm import ai_task_entities, backup_entity, preferred_entity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -329,7 +331,44 @@ class OpenGymOptionsFlow(OptionsFlow):
         return self.hass.config_entries.async_get_entry(self.handler)
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["coach_context", "shared_devices"])
+        return self.async_show_menu(step_id="init", menu_options=["coach_context", "coach_backup", "shared_devices"])
+
+    async def async_step_coach_backup(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick the AI Task entity the Coach asks when the first gives no answer."""
+        entry = self._entry()
+        if entry is None or CONF_ADDON_SLUG not in entry.data:
+            return self.async_abort(reason="coach_not_here")
+        writes = ai_task_entities(self.hass)
+        preferred = preferred_entity(self.hass)
+        current = backup_entity(entry)
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            current = user_input.get(CONF_COACH_BACKUP) or None
+            if current is not None and current == preferred:
+                errors[CONF_COACH_BACKUP] = "backup_is_preferred"
+            elif current is not None and current not in writes:
+                errors[CONF_COACH_BACKUP] = "backup_cannot_write"
+            else:
+                options = {k: v for k, v in entry.options.items() if k != CONF_COACH_BACKUP}
+                if current is not None:
+                    options[CONF_COACH_BACKUP] = current
+                return self.async_create_entry(data=options)
+        # suggested_value, not default: a default would come back when the field is cleared.
+        field = vol.Optional(
+            CONF_COACH_BACKUP, description={"suggested_value": current} if current else None
+        )
+        schema = vol.Schema(
+            {field: EntitySelector(EntitySelectorConfig(domain="ai_task"))}
+        )
+        state = self.hass.states.get(preferred) if preferred else None
+        return self.async_show_form(
+            step_id="coach_backup",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"preferred": state.name if state else preferred or "-"},
+        )
 
     async def async_step_coach_context(
         self, user_input: dict[str, Any] | None = None

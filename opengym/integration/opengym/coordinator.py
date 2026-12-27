@@ -136,9 +136,15 @@ class OpenGymClient:
         entities: list[str],
         backends: list[dict[str, str]] | None = None,
         preferred: str | None = None,
+        backup: str | None = None,
     ) -> dict[str, Any]:
         """Ask for Coach work; says which AI Task entities would answer (contract §6.3)."""
-        body: dict[str, Any] = {"entities": entities, "backends": backends or [], "preferred": preferred}
+        body: dict[str, Any] = {
+            "entities": entities,
+            "backends": backends or [],
+            "preferred": preferred,
+            "backup": backup,
+        }
         return await self._request("POST", PATH_LLM_POLL, body, _POLL_TIMEOUT)
 
     async def async_get_training(self, since: str | None) -> dict[str, Any]:
