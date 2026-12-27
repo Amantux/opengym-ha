@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The rest timer in Home Assistant (`timer.opengym_rest`) no longer starts by mistake, or shows "Failed to perform the action timer/start. connection lost", when a phone wakes up during or after a rest. If the connection drops just as a rest starts or is skipped, openGym now tries again with the time that is left.
+- **Workout in progress** no longer turns off when the phone locks between sets. It stays on until the workout is finished, or for 10 minutes after openGym last heard from the app.
+
 ## 0.7.0
 
 - The AI Coach on Home Assistant's AI can have a **backup AI**: under the openGym integration's **Configure → Backup AI for the Coach**, pick a second AI Task entity, best from another provider. It is asked when the first one fails, is not available or has not answered in 5 minutes. Off unless you pick one. The training data then goes to the backup too, so each person is asked to agree to it when they next open the Coach.
