@@ -164,10 +164,11 @@ workout open in openGym, and its `started_at` attribute says when the workout st
 only that, the same as openGym's own admin list shows: never the routine, the exercise or the
 sets. openGym counts a workout as in progress while the workout screen is open and checking in
 (every 20 seconds). Home Assistant keeps a request open at the add-on, so the sensor turns on
-within a few seconds of the workout starting. It turns off when openGym considers the workout
-over: within a few seconds when the workout is finished or closed, otherwise when openGym's own
-timeout runs out, about a minute after the app stops checking in (sooner when the page is merely
-hidden). With an older add-on the sensor still works, from the regular once-a-minute update.
+within a few seconds of the workout starting. It turns off within about a minute of the workout
+being finished. A phone that locks between sets stops checking in too, so without a finished
+workout the sensor stays on for another 10 minutes, and turns off then if the app has not come
+back. That is also how long it takes when a workout is thrown away. With an older add-on the
+sensor still works, from the regular once-a-minute update.
 
 The sensor and its `started_at` are visible to anyone who can see entities in Home Assistant, like
 every openGym sensor. In openGym itself, who is training now is shown to admins only: if that
@@ -531,7 +532,8 @@ until you do.
 
 Create a **Timer** helper named `opengym_rest` (Settings → Devices & services → Helpers), so its
 entity id is `timer.opengym_rest`. While openGym is open from the sidebar, each rest starts,
-pauses and cancels that timer, and Home Assistant counts it down even if the phone locks. For a
+pauses and cancels that timer, and Home Assistant counts it down even if the phone locks. If the
+connection to Home Assistant drops, the page catches up with the time left once it is back. For a
 notification when the rest is over:
 
 ```yaml

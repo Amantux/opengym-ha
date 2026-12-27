@@ -467,6 +467,12 @@ Page-side only, under ingress. Mirrors openGym's rest bar (`#timer.rest`) to the
 `timer.opengym_rest` with the signed-in session of the surrounding Home Assistant page: `start`
 with the seconds left, `pause`, `cancel` on an early skip. A rest that runs out finishes in Home
 Assistant by itself. No helper, no calls. Like §6.4 it reads upstream markup: check after a sync.
+Phones suspend the page and drop its connection, so:
+- After 2 s without a tick the page was asleep: nothing is sent for 1 s, until openGym has redrawn
+  the bar, which still shows the time from before.
+- Nothing is sent while the Home Assistant page is disconnected.
+- A call that fails is made again from the bar as it is then, after 2 s, doubling to 30 s, until it
+  works or the rest is over. Home Assistant's own error pop-up is off for these calls.
 
 ### 6.6 The Coach's memory and persona (`gateway/src/coach-memory.js`, patch 0002, `gateway/web/ha-coach-memory.js`)
 
@@ -833,8 +839,12 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
   old, or, without a usable `ended_at`, the date is today or yesterday in HA's time zone.
 - Binary sensor `Workout in progress` per profile (`binary_sensor`, unique id
   `{entry_id}_{profile_id}_training`, device class `running`): `training.active`, unknown when the
-  summary has no boolean there; attribute `started_at`. Polled with the summary (60 s), so it can
-  lag the app by up to about a minute on top of upstream's own TTL.
+  summary has no boolean there; attribute `started_at`. Follows `GET /ha/v1/training`, else the
+  summary (60 s). When `active` goes from true to false the sensor stays on, `started_at`
+  included, until `last_workout` ended (or, with no end, started) at or after that `started_at`,
+  at most 10 min: upstream drops a hidden page after 45 s, which is what a locked phone looks
+  like. A refresh is asked for at once, so a saved workout ends it early. The sensor only: the
+  coordinator's `training`, and so who a shared voice device takes the speaker for, is unchanged.
 - Event `opengym_personal_record` `{profile_id, profile_name, date, routine_name, records}`
   fires right after `opengym_workout_completed`, for the same workout, when its
   `last_workout.records` holds at least one object (non-objects are dropped).
