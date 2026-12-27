@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 - The AI Coach on Home Assistant's AI can have a **backup AI**: under the openGym integration's **Configure → Backup AI for the Coach**, pick a second AI Task entity, best from another provider. It is asked when the first one fails, is not available or has not answered in 5 minutes. Off unless you pick one. The training data then goes to the backup too, so each person is asked to agree to it when they next open the Coach.
 - After an add-on update, the Coach now says plainly that Home Assistant needs a restart to load the updated integration, instead of asking you to set a preferred AI Task entity that is already set.
