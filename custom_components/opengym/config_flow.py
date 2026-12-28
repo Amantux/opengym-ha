@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -15,15 +16,21 @@ from homeassistant.config_entries import (
     ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
+    OptionsFlow,
 )
 from homeassistant.core import DOMAIN as HOMEASSISTANT_DOMAIN
 from homeassistant.core import callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -33,13 +40,25 @@ from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 from .const import (
     ADDON_UNIQUE_ID,
     CONF_ADDON_SLUG,
+    CONF_EQUIPMENT,
     CONF_HOST,
+    CONF_LOCATIONS,
     CONF_PORT,
     CONF_TOKEN,
     DEFAULT_PORT,
     DOMAIN,
+    EQUIPMENT_KINDS,
+    LOAD_SCHEMES,
+    UNITS,
 )
 from .coordinator import OpenGymAuthError, OpenGymClient, OpenGymError, base_url
+from .inventory import (
+    InventoryError,
+    Row,
+    locations_by_id,
+    normalize_equipment,
+    normalize_locations,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,9 +73,64 @@ USER_SCHEMA = vol.Schema(
     }
 )
 REAUTH_SCHEMA = vol.Schema({vol.Required(CONF_TOKEN): _TOKEN_SELECTOR})
+# Inventory forms (options flow, contract §9.1). The equipment location choices
+# and the removal choices depend on what is stored, so they are built per step.
+ADD_LOCATION_SCHEMA = vol.Schema(
+    {
+        vol.Required("name"): TextSelector(),
+        vol.Optional("zone"): EntitySelector(EntitySelectorConfig(domain=["zone"])),
+        vol.Optional("tracker"): EntitySelector(
+            EntitySelectorConfig(domain=["device_tracker", "person"])
+        ),
+    }
+)
+ADD_EQUIPMENT_SCHEMA = vol.Schema(
+    {
+        vol.Required("name"): TextSelector(),
+        vol.Required("kind"): SelectSelector(
+            SelectSelectorConfig(options=sorted(EQUIPMENT_KINDS))
+        ),
+        vol.Required("load_scheme"): SelectSelector(
+            SelectSelectorConfig(options=sorted(LOAD_SCHEMES))
+        ),
+        vol.Required("unit"): SelectSelector(SelectSelectorConfig(options=sorted(UNITS))),
+        vol.Required("increment"): NumberSelector(
+            NumberSelectorConfig(min=0, step="any", mode=NumberSelectorMode.BOX)
+        ),
+        vol.Optional("muscle_groups"): TextSelector(),
+        vol.Optional("capabilities"): TextSelector(),
+    }
+)
 # Home Assistant 2024.11's global "Integration requires reconfiguration"
 # notification (config_entries.RECONFIGURE_NOTIFICATION_ID; gone in newer cores).
 _REAUTH_NOTIFICATION_ID = "config_entry_reconfigure"
+
+
+def _id_from_name(name: str) -> str:
+    """A row id from a display name: lowercase, runs of punctuation as one _."""
+    slug = re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
+    if not slug:
+        raise InventoryError(f"name {name!r} does not produce an id")
+    return slug
+
+
+def _unique_id(base: str, taken: set[str]) -> str:
+    """`base`, or `base_2`, `base_3`… until it is not taken (equipment ids)."""
+    candidate, suffix = base, 2
+    while candidate in taken:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    return candidate
+
+
+def _tags(value: str | None) -> list[str]:
+    """Comma-separated tags as a list; inventory.py trims and validates them."""
+    return [tag.strip() for tag in (value or "").split(",") if tag.strip()]
+
+
+def _select(options: list[SelectOptionDict] | list[str], *, sort: bool = True) -> SelectSelector:
+    return SelectSelector(SelectSelectorConfig(options=options, sort=sort))
+
 
 
 def _target(data: Mapping[str, Any]) -> str:
@@ -73,6 +147,12 @@ class OpenGymConfigFlow(ConfigFlow, domain=DOMAIN):
         self._discovered: dict[str, Any] | None = None
         # The announcing add-on's name and slug, shown in the confirm dialog.
         self._addon: dict[str, str] = {}
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OpenGymOptionsFlow:
+        """Edit the inventory stored in the entry options (contract §9.1)."""
+        return OpenGymOptionsFlow(config_entry)
 
     async def _async_validate(self, host: str, port: int, token: str) -> str | None:
         """Probe the authenticated summary; return a translated error key or None.
@@ -276,3 +356,208 @@ class OpenGymConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
             description_placeholders={"host": f"{entry.data[CONF_HOST]}:{entry.data[CONF_PORT]}"},
         )
+
+
+class OpenGymOptionsFlow(OptionsFlow):
+    """Add and remove locations and equipment (options flow, contract §9.1).
+
+    Every mutation rewrites both lists in the entry options after normalizing
+    them, so the inventory lives only in Home Assistant's config entry store:
+    there is no module-level copy to fall out of step, and a reload reads the
+    same values back. Inventory errors are shown as the form's base error with
+    the message inventory.py produced.
+    """
+
+    def __init__(self, config_entry: ConfigEntry) -> None:
+        # The entry is handed to async_get_options_flow by both HA 2024.11
+        # (where OptionsFlow has no config_entry) and newer cores.
+        self._entry = config_entry
+
+    def _current(self) -> tuple[tuple[Row, ...], tuple[Row, ...]]:
+        """The stored inventory, normalized; it is valid because we wrote it."""
+        locations = normalize_locations(self._entry.options.get(CONF_LOCATIONS))
+        equipment = normalize_equipment(
+            self._entry.options.get(CONF_EQUIPMENT), locations_by_id(locations)
+        )
+        return locations, equipment
+
+    @staticmethod
+    def _validate(
+        locations: Any, equipment: Any
+    ) -> tuple[tuple[Row, ...], tuple[Row, ...]]:
+        """Normalize both lists together, or raise `InventoryError`."""
+        rows = normalize_locations(locations)
+        return rows, normalize_equipment(equipment, locations_by_id(rows))
+
+    def _store(self, locations: tuple[Row, ...], equipment: tuple[Row, ...]) -> None:
+        """Write both lists into the entry options, keeping any other option."""
+        self.hass.config_entries.async_update_entry(
+            self._entry,
+            options={
+                **self._entry.options,
+                CONF_LOCATIONS: list(locations),
+                CONF_EQUIPMENT: list(equipment),
+            },
+        )
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The menu: what can be added or removed from what is stored."""
+        try:
+            locations, equipment = self._current()
+        except InventoryError:
+            return self.async_abort(reason="invalid_inventory")
+        menu = ["add_location"]
+        if locations:
+            menu.extend(("add_equipment", "remove_location"))
+        if equipment:
+            menu.append("remove_equipment")
+        menu.append("done")
+        return self.async_show_menu(step_id="init", menu_options=menu)
+
+    async def async_step_add_location(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        locations, equipment = self._current()
+        if user_input is not None:
+            name = str(user_input.get("name") or "")
+            try:
+                row = {
+                    "id": _id_from_name(name),
+                    "name": name,
+                    "zone": user_input.get("zone") or None,
+                    "tracker": user_input.get("tracker") or None,
+                }
+                if row["id"] in {location["id"] for location in locations}:
+                    raise InventoryError(f"location id {row['id']!r} is already taken")
+                locations, equipment = self._validate([*locations, row], equipment)
+            except InventoryError as err:
+                errors["base"] = str(err)
+            else:
+                self._store(locations, equipment)
+                return await self.async_step_init()
+        return self.async_show_form(
+            step_id="add_location",
+            data_schema=self.add_suggested_values_to_schema(
+                ADD_LOCATION_SCHEMA, user_input or {}
+            ),
+            errors=errors,
+        )
+
+    async def async_step_add_equipment(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        locations, equipment = self._current()
+        if user_input is not None:
+            name = str(user_input.get("name") or "")
+            try:
+                row = {
+                    "id": _unique_id(
+                        _id_from_name(name), {row["id"] for row in equipment}
+                    ),
+                    "location_id": str(user_input.get("location") or ""),
+                    "name": name,
+                    "kind": user_input.get("kind"),
+                    "load_scheme": user_input.get("load_scheme"),
+                    "unit": user_input.get("unit"),
+                    "increment": user_input.get("increment"),
+                    "muscle_groups": _tags(user_input.get("muscle_groups")),
+                    "capabilities": _tags(user_input.get("capabilities")),
+                }
+                locations, equipment = self._validate(locations, [*equipment, row])
+            except InventoryError as err:
+                errors["base"] = str(err)
+            else:
+                self._store(locations, equipment)
+                return await self.async_step_init()
+        schema = vol.Schema(
+            {
+                vol.Required("location"): _select(
+                    [
+                        SelectOptionDict(value=location["id"], label=location["name"])
+                        for location in locations
+                    ]
+                ),
+                **ADD_EQUIPMENT_SCHEMA.schema,
+            }
+        )
+        return self.async_show_form(
+            step_id="add_equipment",
+            data_schema=self.add_suggested_values_to_schema(schema, user_input or {}),
+            errors=errors,
+        )
+
+    async def async_step_remove_location(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        locations, equipment = self._current()
+        if user_input is not None:
+            name = str(user_input.get("location") or "")
+            kept = tuple(row for row in locations if row["name"] != name)
+            if len(kept) == len(locations):
+                errors["base"] = f"no location named {name!r}"
+            else:
+                try:
+                    # Equipment still at the removed location refuses here
+                    # instead of being deleted with it: removing a location is
+                    # not a request to delete its equipment.
+                    locations, equipment = self._validate(kept, equipment)
+                except InventoryError as err:
+                    errors["base"] = str(err)
+                else:
+                    self._store(locations, equipment)
+                    return await self.async_step_init()
+        return self.async_show_form(
+            step_id="remove_location",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("location"): _select(
+                        [location["name"] for location in locations]
+                    )
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_remove_equipment(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        locations, equipment = self._current()
+        names = {location["id"]: location["name"] for location in locations}
+        if user_input is not None:
+            equipment_id = str(user_input.get("equipment") or "")
+            kept = tuple(row for row in equipment if row["id"] != equipment_id)
+            if len(kept) == len(equipment):
+                errors["base"] = f"no equipment with id {equipment_id!r}"
+            else:
+                try:
+                    locations, equipment = self._validate(locations, kept)
+                except InventoryError as err:
+                    errors["base"] = str(err)
+                else:
+                    self._store(locations, equipment)
+                    return await self.async_step_init()
+        return self.async_show_form(
+            step_id="remove_equipment",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("equipment"): _select(
+                        [
+                            SelectOptionDict(
+                                value=row["id"],
+                                label=f"{names[row['location_id']]}: {row['name']}",
+                            )
+                            for row in equipment
+                        ]
+                    )
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_done(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Finish: the mutations were already written as they happened."""
+        return self.async_create_entry(title="", data=dict(self._entry.options))

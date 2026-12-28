@@ -27,6 +27,7 @@ TOKEN = "integration-token-123"
 ADDON_SLUG = "local_opengym"
 BASE = f"http://{HOST}:{PORT}"
 SUMMARY_URL = f"{BASE}/ha/v1/summary"
+EXERCISES_URL = f"{BASE}/ha/v1/exercises"
 
 
 def bodyweight_url(profile_id: str) -> str:
@@ -110,19 +111,38 @@ def summary(*profiles: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def make_entry(hass, token: str = TOKEN, unique_id: str = ADDON_UNIQUE_ID) -> MockConfigEntry:
+def make_entry(
+    hass,
+    token: str = TOKEN,
+    unique_id: str = ADDON_UNIQUE_ID,
+    options: dict[str, Any] | None = None,
+) -> MockConfigEntry:
     data: dict[str, Any] = {CONF_HOST: HOST, CONF_PORT: PORT, CONF_TOKEN: token}
     if unique_id == ADDON_UNIQUE_ID:
         data[CONF_ADDON_SLUG] = ADDON_SLUG  # made by that add-on's discovery
-    entry = MockConfigEntry(domain=DOMAIN, title="openGym", unique_id=unique_id, data=data)
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="openGym", unique_id=unique_id, data=data, options=options or {}
+    )
     entry.add_to_hass(hass)
     return entry
 
 
-async def setup_entry(hass, aioclient_mock, body: dict[str, Any] | None = None) -> MockConfigEntry:
-    """Add an entry, serve `body` as the summary, and set it up."""
+async def setup_entry(
+    hass,
+    aioclient_mock,
+    body: dict[str, Any] | None = None,
+    options: dict[str, Any] | None = None,
+    exercises: list[dict[str, Any]] | None = None,
+) -> MockConfigEntry:
+    """Add an entry, serve `body` as the summary, and set it up.
+
+    The coordinator also fetches the exercise catalogue on every refresh, so
+    `exercises` (the list in `{"exercises": [...]}`) is served too; the
+    default is an empty catalogue.
+    """
     aioclient_mock.get(SUMMARY_URL, json=body if body is not None else summary(ALEX, SAM, NOVA))
-    entry = make_entry(hass)
+    aioclient_mock.get(EXERCISES_URL, json={"exercises": exercises if exercises is not None else []})
+    entry = make_entry(hass, options=options)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry
@@ -143,4 +163,15 @@ def entity_id(hass, entry, profile_id: str, key: str) -> str:
         "sensor", DOMAIN, f"{entry.entry_id}_{profile_id}_{key}"
     )
     assert found is not None, (profile_id, key)
+    return found
+
+
+def entry_entity_id(hass, entry, platform: str, key: str) -> str:
+    """The entity id registered for one entry-level entity (select, sensor)."""
+    from homeassistant.helpers import entity_registry as er
+
+    found = er.async_get(hass).async_get_entity_id(
+        platform, DOMAIN, f"{entry.entry_id}_{key}"
+    )
+    assert found is not None, (platform, key)
     return found

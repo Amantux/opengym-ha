@@ -40,6 +40,68 @@
       "reauth_successful": "openGym is connected again."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Locations and equipment",
+        "menu_options": {
+          "add_location": "Add a location",
+          "add_equipment": "Add equipment",
+          "remove_location": "Remove a location",
+          "remove_equipment": "Remove equipment",
+          "done": "Done"
+        }
+      },
+      "add_location": {
+        "title": "Add a location",
+        "description": "A location is a place you train. Changes are stored in the openGym entry as you make them.",
+        "data": {
+          "name": "Name",
+          "zone": "Zone",
+          "tracker": "Tracker"
+        },
+        "data_description": {
+          "zone": "The zone entity that owns this location's geography. Leave empty for none.",
+          "tracker": "A device tracker or person whose presence here selects the location. Leave empty for none."
+        }
+      },
+      "add_equipment": {
+        "title": "Add equipment",
+        "data": {
+          "location": "Location",
+          "name": "Name",
+          "kind": "Kind",
+          "load_scheme": "Load scheme",
+          "unit": "Unit",
+          "increment": "Increment",
+          "muscle_groups": "Muscle groups",
+          "capabilities": "Capability tags"
+        },
+        "data_description": {
+          "name": "Unique within the chosen location.",
+          "increment": "The smallest weight step, in the unit above.",
+          "muscle_groups": "Comma-separated, for example: chest, triceps.",
+          "capabilities": "Comma-separated tags an exercise requires to be available here, for example: barbell, bench."
+        }
+      },
+      "remove_location": {
+        "title": "Remove a location",
+        "description": "A location with equipment still assigned to it is refused, so no equipment is deleted with it.",
+        "data": {
+          "location": "Location"
+        }
+      },
+      "remove_equipment": {
+        "title": "Remove equipment",
+        "data": {
+          "equipment": "Equipment"
+        }
+      }
+    },
+    "abort": {
+      "invalid_inventory": "The locations and equipment stored in this openGym entry are not valid, so the options cannot be edited. Remove the integration and add it again, then set the inventory once more."
+    }
+  },
   "entity": {
     "sensor": {
       "body_weight": {
@@ -56,6 +118,14 @@
       },
       "today_routine": {
         "name": "Today's routine"
+      },
+      "current_location_equipment": {
+        "name": "Current location equipment"
+      }
+    },
+    "select": {
+      "current_location": {
+        "name": "Current location"
       }
     }
   },
@@ -74,6 +144,12 @@
     },
     "ambiguous_profile": {
       "message": "More than one openGym profile is called \"{profile}\": {candidates}. Use the id of the one you mean."
+    },
+    "unknown_location": {
+      "message": "No openGym location matches \"{location}\". Use the id or the exact name of one of: {candidates}."
+    },
+    "ambiguous_location": {
+      "message": "More than one openGym location is called \"{location}\": {candidates}. Use the id of the one you mean."
     },
     "invalid_weigh_in": {
       "message": "openGym refused this weigh-in. Use a weight between 0 and 700 kg (1543 lb) and a valid date."
@@ -128,6 +204,52 @@
         "profile": {
           "name": "Profile",
           "description": "Only return this profile (id or exact name). Leave empty for all profiles."
+        },
+        "config_entry_id": {
+          "name": "openGym instance",
+          "description": "Only needed when more than one openGym is set up."
+        }
+      }
+    },
+    "set_inventory": {
+      "name": "Set inventory",
+      "description": "Replaces every location and equipment row in one write, for example from an automation. Both lists are validated before anything is stored; an invalid row leaves the stored inventory unchanged.",
+      "fields": {
+        "locations": {
+          "name": "Locations",
+          "description": "The complete list of locations. Each row needs an id and a name, and may carry a zone and a tracker entity id."
+        },
+        "equipment": {
+          "name": "Equipment",
+          "description": "The complete list of equipment. Each row needs an id, a name and a location_id, plus kind, load_scheme, unit and increment."
+        },
+        "config_entry_id": {
+          "name": "openGym instance",
+          "description": "Only needed when more than one openGym is set up."
+        }
+      }
+    },
+    "list_exercises": {
+      "name": "List exercises",
+      "description": "Returns the openGym exercise catalogue, in library order, filtered to the exercises the equipment at a location can support. Leave the location empty for the whole catalogue.",
+      "fields": {
+        "location": {
+          "name": "Location",
+          "description": "Only return exercises available here (id or exact name). Leave empty for every exercise."
+        },
+        "config_entry_id": {
+          "name": "openGym instance",
+          "description": "Only needed when more than one openGym is set up."
+        }
+      }
+    },
+    "set_location": {
+      "name": "Set location",
+      "description": "Sets the entry's current location, which the current location select and the equipment sensor show. It stays in Home Assistant: nothing is written to openGym. An unknown location is refused and the current one is left unchanged.",
+      "fields": {
+        "location": {
+          "name": "Location",
+          "description": "The location's id or its exact name. Leave empty or null to clear the current location."
         },
         "config_entry_id": {
           "name": "openGym instance",

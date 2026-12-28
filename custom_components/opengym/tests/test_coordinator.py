@@ -13,6 +13,7 @@ from pytest_homeassistant_custom_component.common import async_capture_events
 from custom_components.opengym.const import DOMAIN, EVENT_WORKOUT_COMPLETED
 from custom_components.opengym.tests.common import (
     ALEX,
+    EXERCISES_URL,
     NOVA,
     SAM,
     SUMMARY_URL,
@@ -43,6 +44,7 @@ def _with_workout(profile, workout):
 async def _refresh(hass, aioclient_mock, entry, **response):
     aioclient_mock.clear_requests()
     aioclient_mock.get(SUMMARY_URL, **response)
+    aioclient_mock.get(EXERCISES_URL, json={"exercises": []})
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
 

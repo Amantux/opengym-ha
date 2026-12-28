@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Tell Home Assistant what equipment each training location has and which one you are in — with
+  `opengym.set_location`, the new current-location `select`, or the `opengym_location_entered`
+  event when your phone enters a location's zone. `opengym.list_exercises` then lists only the
+  exercises that equipment can support.
+
 ## 0.1.8
 
 - openGym 1.4.7 ([what's new](https://github.com/DuarteSantos8/openGym/releases/tag/v1.4.7)).

@@ -24,6 +24,7 @@ from .const import (
     DOMAIN,
     EVENT_WORKOUT_COMPLETED,
     PATH_BODYWEIGHT,
+    PATH_EXERCISES,
     PATH_SUMMARY,
     SCAN_INTERVAL,
 )
@@ -83,6 +84,13 @@ class OpenGymClient:
             raise OpenGymConnectionError("openGym sent an unexpected summary")
         return data
 
+    async def async_get_exercises(self) -> list[dict[str, Any]]:
+        data = await self._request("GET", PATH_EXERCISES)
+        exercises = data.get("exercises")
+        if not isinstance(exercises, list):
+            raise OpenGymConnectionError("openGym sent an unexpected exercise catalogue")
+        return exercises
+
     async def async_log_body_weight(
         self, profile_id: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
@@ -141,7 +149,11 @@ type OpenGymConfigEntry = ConfigEntry[OpenGymCoordinator]
 
 
 class OpenGymCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
-    """Polls GET /ha/v1/summary; ``data`` is the profiles keyed by profile id."""
+    """Polls GET /ha/v1/summary; ``data`` is the profiles keyed by profile id.
+
+    Each refresh also fetches the exercise catalogue onto ``exercises``; that
+    fetch is best-effort (see ``_async_update_data``).
+    """
 
     config_entry: OpenGymConfigEntry
 
@@ -156,6 +168,13 @@ class OpenGymCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             update_interval=SCAN_INTERVAL,
         )
         self.client = client
+        # The gateway's exercise catalogue, in library order. Empty until a
+        # refresh serves one; a failed fetch keeps the last good list.
+        self.exercises: list[dict[str, Any]] = []
+        # The entry's current location id, or None. Home Assistant state only:
+        # `location.async_set_current_location` is its only writer (contract
+        # §9.2); the select entity restores it after a restart.
+        self.current_location_id: str | None = None
         # profile id -> the last workout seen for it at a successful refresh.
         # None until the first refresh, so history that existed before Home
         # Assistant started watching never fires an event.
@@ -176,6 +195,17 @@ class OpenGymCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             if isinstance(profile, dict) and isinstance(profile.get("id"), str)
         }
         self._fire_workout_events(profiles)
+
+        try:
+            self.exercises = await self.client.async_get_exercises()
+        except OpenGymError as err:
+            # The catalogue is only context for opengym.list_exercises; the
+            # summary is the integration's health signal, so a catalogue
+            # failure must not make every sensor unavailable. Keep the last
+            # good list. Debug, not warning: the gateway's route is deferred
+            # until the exercise library ships (contract §7), so every poll of
+            # a current add-on would otherwise log a warning each minute.
+            _LOGGER.debug("openGym exercise catalogue refresh failed: %s", err)
         return profiles
 
     def _fire_workout_events(self, profiles: dict[str, dict[str, Any]]) -> None:

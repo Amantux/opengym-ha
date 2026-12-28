@@ -9,6 +9,7 @@ from homeassistant.helpers import entity_registry as er
 from custom_components.opengym.const import DOMAIN
 from custom_components.opengym.tests.common import (
     ALEX,
+    EXERCISES_URL,
     NOVA,
     SAM,
     SUMMARY_URL,
@@ -24,9 +25,11 @@ async def test_one_device_per_profile_with_five_named_sensors(hass, aioclient_mo
     entry = await setup_entry(hass, aioclient_mock)
 
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
-    assert sorted(d.name for d in devices) == ["Alex", "Nova", "Sam"]
+    # One device per profile plus the entry's own device for the location
+    # select and the equipment sensor (entry-scoped state, contract §9.2).
+    assert sorted(d.name for d in devices) == ["Alex", "Nova", "Sam", "openGym"]
     entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-    assert len(entities) == 3 * len(KEYS)
+    assert len(entities) == 3 * len(KEYS) + 2
 
     # has_entity_name + translation keys: "<device> <translated name>".
     names = {
@@ -111,16 +114,19 @@ async def test_null_routine_on_a_training_day_is_unknown(hass, aioclient_mock):
 
 async def test_new_profile_gets_entities_without_reload(hass, aioclient_mock):
     entry = await setup_entry(hass, aioclient_mock, summary(ALEX))
-    assert len(er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)) == len(KEYS)
+    assert len(er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)) == len(
+        KEYS
+    ) + 2  # the profile's five sensors plus the entry's select and sensor
 
     aioclient_mock.clear_requests()
     aioclient_mock.get(SUMMARY_URL, json=summary(ALEX, SAM))
+    aioclient_mock.get(EXERCISES_URL, json={"exercises": []})
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
 
     assert len(er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)) == 2 * len(
         KEYS
-    )
+    ) + 2
     assert hass.states.get(entity_id(hass, entry, SAM["id"], "body_weight")).state == "176.4"
     assert entry.state.value == "loaded"
 
@@ -130,6 +136,7 @@ async def test_profile_that_disappears_goes_unavailable(hass, aioclient_mock):
 
     aioclient_mock.clear_requests()
     aioclient_mock.get(SUMMARY_URL, json=summary(ALEX))
+    aioclient_mock.get(EXERCISES_URL, json={"exercises": []})
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
 

@@ -1,4 +1,4 @@
-"""opengym.log_body_weight and opengym.get_summary.
+"""opengym.log_body_weight, get_summary, set_inventory, list_exercises and set_location.
 
 Registered once in async_setup (they outlive any single entry). Every error a
 caller sees is one of our translated messages; a gateway response body is
@@ -25,12 +25,18 @@ from homeassistant.util import dt as dt_util
 from .const import (
     ATTR_CONFIG_ENTRY_ID,
     ATTR_DATE,
+    ATTR_LOCATION,
     ATTR_PROFILE,
     ATTR_UNIT,
     ATTR_WEIGHT,
+    CONF_EQUIPMENT,
+    CONF_LOCATIONS,
     DOMAIN,
     SERVICE_GET_SUMMARY,
+    SERVICE_LIST_EXERCISES,
     SERVICE_LOG_BODY_WEIGHT,
+    SERVICE_SET_INVENTORY,
+    SERVICE_SET_LOCATION,
     UNIT_KG,
     UNIT_LB,
 )
@@ -41,6 +47,14 @@ from .coordinator import (
     OpenGymError,
     OpenGymResponseError,
 )
+from .inventory import (
+    InventoryError,
+    available,
+    locations_by_id,
+    normalize_equipment,
+    normalize_locations,
+)
+from .location import async_set_current_location
 
 LOG_BODY_WEIGHT_SCHEMA = vol.Schema(
     {
@@ -58,6 +72,30 @@ LOG_BODY_WEIGHT_SCHEMA = vol.Schema(
 GET_SUMMARY_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_PROFILE): cv.string,
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+    }
+)
+SET_INVENTORY_SCHEMA = vol.Schema(
+    {
+        # Both lists are required: the call replaces the stored inventory, so
+        # an omitted key would silently clear it.
+        vol.Required(CONF_LOCATIONS): vol.All(cv.ensure_list, [dict]),
+        vol.Required(CONF_EQUIPMENT): vol.All(cv.ensure_list, [dict]),
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+    }
+)
+LIST_EXERCISES_SCHEMA = vol.Schema(
+    {
+        # Optional, and explicitly nullable: no location means the whole
+        # catalogue, which callers spell as an omitted field or null.
+        vol.Optional(ATTR_LOCATION): vol.Any(cv.string, None),
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+    }
+)
+SET_LOCATION_SCHEMA = vol.Schema(
+    {
+        # null clears the current location; an omitted field is the same.
+        vol.Optional(ATTR_LOCATION): vol.Any(cv.string, None),
         vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
     }
 )
@@ -94,8 +132,43 @@ def _coordinator(hass: HomeAssistant, call: ServiceCall) -> OpenGymCoordinator:
     return loaded[0].runtime_data
 
 
-def _label(profile: dict[str, Any]) -> str:
-    return f"{profile.get('name')} ({profile.get('id')})"
+def _label(row: dict[str, Any]) -> str:
+    return f"{row.get('name')} ({row.get('id')})"
+
+
+def _resolve(
+    rows: dict[str, dict[str, Any]],
+    ident: str,
+    *,
+    unknown_key: str,
+    ambiguous_key: str,
+    noun: str,
+) -> dict[str, Any]:
+    """Exact id, else a unique case-insensitive name — never a guess."""
+    ident = ident.strip()
+    if ident in rows:
+        return rows[ident]
+    wanted = ident.casefold()
+    matches = [row for row in rows.values() if str(row.get("name") or "").casefold() == wanted]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        _error(
+            ambiguous_key,
+            ServiceValidationError,
+            **{
+                noun: ident,
+                "candidates": ", ".join(sorted(_label(row) for row in matches)),
+            },
+        )
+    _error(
+        unknown_key,
+        ServiceValidationError,
+        **{
+            noun: ident,
+            "candidates": ", ".join(sorted(_label(row) for row in rows.values())) or "-",
+        },
+    )
 
 
 def resolve_profile(profiles: dict[str, dict[str, Any]], ident: str) -> dict[str, Any]:
@@ -104,25 +177,28 @@ def resolve_profile(profiles: dict[str, dict[str, Any]], ident: str) -> dict[str
     Two profiles with the same name refuse rather than pick one: logging a
     weigh-in on the wrong person's profile is a silent mistake.
     """
-    ident = ident.strip()
-    if ident in profiles:
-        return profiles[ident]
-    wanted = ident.casefold()
-    matches = [p for p in profiles.values() if str(p.get("name") or "").casefold() == wanted]
-    if len(matches) == 1:
-        return matches[0]
-    if matches:
-        _error(
-            "ambiguous_profile",
-            ServiceValidationError,
-            profile=ident,
-            candidates=", ".join(sorted(_label(p) for p in matches)),
-        )
-    _error(
-        "unknown_profile",
-        ServiceValidationError,
-        profile=ident,
-        candidates=", ".join(sorted(_label(p) for p in profiles.values())) or "-",
+    return _resolve(
+        profiles,
+        ident,
+        unknown_key="unknown_profile",
+        ambiguous_key="ambiguous_profile",
+        noun="profile",
+    )
+
+
+def resolve_location(locations: dict[str, dict[str, Any]], ident: str) -> dict[str, Any]:
+    """Exact id, else a unique case-insensitive name — never a guess.
+
+    Same rule as resolve_profile: two locations whose names differ only by
+    case refuse rather than pick one, because the wrong one would filter the
+    catalogue against the wrong equipment.
+    """
+    return _resolve(
+        locations,
+        ident,
+        unknown_key="unknown_location",
+        ambiguous_key="ambiguous_location",
+        noun="location",
     )
 
 
@@ -183,6 +259,75 @@ async def _async_get_summary(hass: HomeAssistant, call: ServiceCall) -> ServiceR
     return {"profiles": profiles}
 
 
+async def _async_set_inventory(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse:
+    """Replace both inventory lists in one write (contract §9.1).
+
+    Validated in full before anything is stored, so a refused call leaves the
+    entry's options exactly as they were.
+    """
+    coordinator = _coordinator(hass, call)
+    try:
+        locations = normalize_locations(call.data[CONF_LOCATIONS])
+        equipment = normalize_equipment(
+            call.data[CONF_EQUIPMENT], locations_by_id(locations)
+        )
+    except InventoryError as err:
+        raise ServiceValidationError(str(err)) from err
+    entry = coordinator.config_entry
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            **entry.options,
+            CONF_LOCATIONS: list(locations),
+            CONF_EQUIPMENT: list(equipment),
+        },
+    )
+    if not call.return_response:
+        return None
+    return {"locations": list(locations), "equipment": list(equipment)}
+
+
+async def _async_list_exercises(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse:
+    """The catalogue filtered to a location's equipment (contract §9.1)."""
+    coordinator = _coordinator(hass, call)
+    entry = coordinator.config_entry
+    locations = {row["id"]: row for row in entry.options.get(CONF_LOCATIONS, [])}
+    location = call.data.get(ATTR_LOCATION)
+    row = None if location is None else resolve_location(locations, location)
+    location_id = row["id"] if row else None
+    # Recomputed on every call from the stored options and the coordinator's
+    # catalogue: no filtered result is kept anywhere.
+    exercises = available(
+        coordinator.exercises, location_id, entry.options.get(CONF_EQUIPMENT, [])
+    )
+    return {
+        "location_id": location_id,
+        "location_name": row.get("name") if row else None,
+        "exercises": exercises,
+    }
+
+
+async def _async_set_location(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse:
+    """Set or clear the entry's current location (contract §9.2)."""
+    coordinator = _coordinator(hass, call)
+    entry = coordinator.config_entry
+    locations = {row["id"]: row for row in entry.options.get(CONF_LOCATIONS, [])}
+    ident = call.data.get(ATTR_LOCATION)
+    row = None if ident is None else resolve_location(locations, ident)
+    try:
+        await async_set_current_location(coordinator, row["id"] if row else None)
+    except InventoryError as err:
+        # A location removed between resolving and writing: nothing changed.
+        raise ServiceValidationError(str(err)) from err
+    if not call.return_response:
+        return None
+    return {
+        "location_id": row["id"] if row else None,
+        "location_name": row.get("name") if row else None,
+        "is_set": row is not None,
+    }
+
+
 @callback
 def async_setup_services(hass: HomeAssistant) -> None:
     async def log_body_weight(call: ServiceCall) -> ServiceResponse:
@@ -190,6 +335,15 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def get_summary(call: ServiceCall) -> ServiceResponse:
         return await _async_get_summary(hass, call)
+
+    async def set_inventory(call: ServiceCall) -> ServiceResponse:
+        return await _async_set_inventory(hass, call)
+
+    async def list_exercises(call: ServiceCall) -> ServiceResponse:
+        return await _async_list_exercises(hass, call)
+
+    async def set_location(call: ServiceCall) -> ServiceResponse:
+        return await _async_set_location(hass, call)
 
     hass.services.async_register(
         DOMAIN,
@@ -204,4 +358,25 @@ def async_setup_services(hass: HomeAssistant) -> None:
         get_summary,
         schema=GET_SUMMARY_SCHEMA,
         supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_INVENTORY,
+        set_inventory,
+        schema=SET_INVENTORY_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_LIST_EXERCISES,
+        list_exercises,
+        schema=LIST_EXERCISES_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_LOCATION,
+        set_location,
+        schema=SET_LOCATION_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
     )
