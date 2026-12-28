@@ -778,7 +778,7 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
   dismisses HA 2024.11's `config_entry_reconfigure` notification once no reauth flow remains,
   and reloads the entry when it is `LOADED`, `SETUP_RETRY` or `SETUP_ERROR`.
 - Polls `GET /ha/v1/summary` every 60 s.
-- **Coach requests** (`llm.py`, add-on entries only): a background task holds
+- **Coach requests** (`coach_llm.py`, add-on entries only): a background task holds
   `POST /ha/v1/llm/poll` with the `ai_task` entities that can generate data, runs
   `ai_task.async_generate_data` (no `llm_api`, so the model gets no Home Assistant tools), at most
   two at once, and posts the result. It waits 60 s while the option is off, 15 s after an error,

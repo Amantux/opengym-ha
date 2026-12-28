@@ -13,6 +13,9 @@ prompt; the add-on tells whose request it is from the pseudonym upstream does
 put in it (contract §6.3) and sends the profile id with the request. No id, or
 one that is not a current profile with picks, gets nothing: one profile's
 readings never go with another's request.
+
+Not called ``llm.py``: Home Assistant takes a module of that name for its own LLM
+tools platform and asks it for tools at every conversation.
 """
 
 from __future__ import annotations

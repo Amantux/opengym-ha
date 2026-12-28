@@ -13,10 +13,10 @@ CONF_TOKEN = "token"
 # the entry. Later discoveries from any other add-on are refused.
 CONF_ADDON_SLUG = "addon_slug"
 # Entry options: profile id -> the entity ids whose readings go with that
-# profile's Coach requests (llm.py). Empty unless the user picks some.
+# profile's Coach requests (coach_llm.py). Empty unless the user picks some.
 CONF_COACH_CONTEXT = "coach_context"
 # Entry option: the AI Task entity the Coach asks when the first one gives no
-# answer (llm.py). Unset unless the user picks one.
+# answer (coach_llm.py). Unset unless the user picks one.
 CONF_COACH_BACKUP = "coach_backup"
 # Entry options for the shared-device assistant API (assist.py), all keyed by
 # profile id and empty unless the owner sets them: the profiles a shared device

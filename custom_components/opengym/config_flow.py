@@ -57,7 +57,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import OpenGymAuthError, OpenGymClient, OpenGymError, base_url
-from .llm import ai_task_entities, backup_entity, preferred_entity
+from .coach_llm import ai_task_entities, backup_entity, preferred_entity
 
 _LOGGER = logging.getLogger(__name__)
 
