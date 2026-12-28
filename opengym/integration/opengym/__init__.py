@@ -11,7 +11,7 @@ from homeassistant.helpers.typing import ConfigType
 from .assist import async_setup_assist
 from .const import CONF_ADDON_SLUG, CONF_HOST, CONF_PORT, CONF_TOKEN, DOMAIN
 from .coordinator import OpenGymClient, OpenGymConfigEntry, OpenGymCoordinator
-from .llm import async_serve_coach
+from .coach_llm import async_serve_coach
 from .services import async_setup_services
 from .training import async_watch_training
 
