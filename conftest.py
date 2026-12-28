@@ -34,11 +34,19 @@ _TESTS = "custom_components/opengym/tests"
 # file exists — a bare run keeps a real test instead of only reporting that
 # the rest was skipped). A new Home Assistant test belongs in this list.
 _HARNESS_MODULES = (
+    f"{_TESTS}/test_assist.py",
+    f"{_TESTS}/test_binary_sensor.py",
+    f"{_TESTS}/test_calendar.py",
+    f"{_TESTS}/test_coach_context.py",
     f"{_TESTS}/test_config_flow.py",
     f"{_TESTS}/test_coordinator.py",
     f"{_TESTS}/test_diagnostics.py",
+    f"{_TESTS}/test_gym_services.py",
+    f"{_TESTS}/test_llm.py",
     f"{_TESTS}/test_sensor.py",
     f"{_TESTS}/test_services.py",
+    f"{_TESTS}/test_shared_devices_flow.py",
+    f"{_TESTS}/test_training.py",
 )
 
 
@@ -62,11 +70,6 @@ if not _harness_installed():
     _package.__path__ = [str(Path(__file__).parent / "custom_components" / "opengym")]
     sys.modules.setdefault("custom_components.opengym", _package)
     sys.modules.setdefault("opengym", _package)
-
-    @pytest.fixture
-    def enable_custom_integrations():
-        """Stand-in for the harness fixture the tests/conftest.py autouse uses."""
-        yield
 
     def pytest_report_header(config: pytest.Config) -> str:
         return (
