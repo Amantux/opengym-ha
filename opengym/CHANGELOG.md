@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.2
 
 - Home Assistant no longer logs "Error getting tools from LLM platform opengym" each time someone talks to one of its conversation agents. The openGym tools those agents use are unchanged. Restart Home Assistant after the update to load it.
 
