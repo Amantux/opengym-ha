@@ -51,3 +51,31 @@
   XHR.prototype.open = patchedOpen;
   XHR.prototype.send = patchedSend;
 })();
+
+// The iPhone's notch and home bar, counted once. openGym keeps clear of them with
+// env(safe-area-inset-*), and a frame gets the whole screen's values; but in the sidebar panel
+// Home Assistant's own bar is already above this frame, so every screen started with an empty
+// band. Each inset loses the part of the screen Home Assistant already keeps from us. Its panel
+// is same-origin; when the frame cannot be measured, openGym's own values stay.
+(function () {
+  'use strict';
+  if (!/^\/api\/hassio_ingress\/[^/]+\//.test(location.pathname)) return;
+  if (window.opengymInsets || !window.parent || window.parent === window) return;
+  window.opengymInsets = true;
+
+  function fit() {
+    try {
+      var frame = window.frameElement;
+      if (!frame || window.parent.parent !== window.parent) return;
+      var box = frame.getBoundingClientRect();
+      if (!box.height) return; // not shown yet
+      var above = Math.max(0, box.top);
+      var below = Math.max(0, window.parent.innerHeight - box.bottom);
+      var root = document.documentElement.style;
+      root.setProperty('--sat', 'max(0px, env(safe-area-inset-top, 0px) - ' + above + 'px)');
+      root.setProperty('--sab', 'max(0px, env(safe-area-inset-bottom, 0px) - ' + below + 'px)');
+    } catch (e) { /* another origin, or no frame: openGym's own values */ }
+  }
+  fit();
+  ['DOMContentLoaded', 'load', 'resize', 'pageshow'].forEach(function (name) { window.addEventListener(name, fit); });
+})();

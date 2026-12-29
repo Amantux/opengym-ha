@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The question whether the Coach may use Home Assistant's AI is now a banner under the Coach's name, with **Accept**, **Reject** and **Details**, instead of a sheet and a button that covered the title. Your answer is kept on every device. After **Reject** the banner says the Coach is off and lets you accept later. If you already agreed, nothing is asked again. To change your answer, open the Coach chat's **⋯** menu and tap **Home Assistant AI**.
+- In the Home Assistant app on an iPhone, openGym no longer leaves an empty band at the top and bottom of every screen.
+
 ## 0.7.2
 
 - Home Assistant no longer logs "Error getting tools from LLM platform opengym" each time someone talks to one of its conversation agents. The openGym tools those agents use are unchanged. Restart Home Assistant after the update to load it.

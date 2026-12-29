@@ -482,8 +482,11 @@ Assistant connects.
   training data goes to that service, at its price. openGym itself does not ask about this path
   (it only sees the add-on, at `127.0.0.1`, and treats that as local), so **the add-on asks
   instead**: the first time a person opens the Coach, from the Home Assistant sidebar or (with
-  direct access) on openGym's own address, a sheet says what is sent and names the AI Task entity
-  and the integration behind it, with **Agree** and **Not now**. Until that profile agrees, **none
+  direct access) on openGym's own address, a banner under the Coach's name says where the training
+  data goes, naming the AI Task entity and the integration behind it, with **Accept**, **Reject**
+  and **Details** (everything that is sent). The answer is kept for the profile on every device.
+  After **Reject** the banner says the Coach is off and keeps an **Accept** button. Until that
+  profile accepts, **none
   of its Coach requests leave openGym**, automatic reviews included: the Coach says its AI "is
   having an outage", and a scheduled review is tried again every 15 minutes (refused at once,
   nothing sent) so it runs soon after the person agrees. **After updating to this version every
@@ -491,8 +494,8 @@ Assistant connects.
   the profile id of a request it held back (at most once an hour per profile). Each request is
   pinned to the exact entity agreed to: if Home Assistant switches to another entity or
   integration, nothing runs on it until each person agrees again, and a yes to one entity is kept
-  when someone also agrees to another. The **Home Assistant AI** button at the top of the Coach
-  screen opens the sheet again, to see where the data goes or to **Withdraw consent**, which
+  when someone also agrees to another. **Home Assistant AI** in the Coach chat's **⋯** menu
+  shows the answer, where the data goes, and **Withdraw consent**, which
   stops sending at once, including the add-on's own retries of an answer in progress.
   **Test the Coach** needs nobody's agreement: it sends a fixed sentence and no one's data.
 - **Answers are checked by the add-on.** Home Assistant's AI is not told the exact answer format

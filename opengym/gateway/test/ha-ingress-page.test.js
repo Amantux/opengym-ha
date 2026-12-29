@@ -77,6 +77,42 @@ test('outside ingress (direct access) the script changes nothing', () => {
 // The script only helps while upstream uploads with an XMLHttpRequest PUT that it looks up at
 // call time. A release that switches to fetch() or captures the constructor early would quietly
 // bring the 16 MiB limit back, so CI (which sets UPSTREAM_SRC) re-reads the real source.
+// A stand-in frame: where it sits on Home Assistant's page, and the styles the script sets.
+function framed({ top = 0, bottom = 852, height = 852, path = TOKEN_PATH, frame = true, foreign = false } = {}) {
+  const set = {}, on = {};
+  const box = { top, bottom, height: bottom - top };
+  const parent = { innerHeight: height };
+  parent.parent = parent;
+  const window = {
+    XMLHttpRequest: function () {}, parent, addEventListener: (type, fn) => { on[type] = fn; },
+    get frameElement() { if (foreign) throw new Error('cross-origin'); return { getBoundingClientRect: () => box }; },
+  };
+  window.XMLHttpRequest.prototype = { open() {}, send() {} };
+  if (!frame) window.parent = window;
+  vm.runInContext(SOURCE, vm.createContext({ window, location: new URL(`https://ha.example:8123${path}`), URL, document: { documentElement: { style: { setProperty: (k, v) => { set[k] = v; } } } } }));
+  return { set, box, on };
+}
+
+test('in the sidebar panel, the notch and the home bar are not kept clear of twice', () => {
+  // An iPhone in Home Assistant's app: its bar (59 + 40 px) above the frame, 34 px left below it.
+  const p = framed({ top: 99, bottom: 818 });
+  assert.deepEqual(p.set, {
+    '--sat': 'max(0px, env(safe-area-inset-top, 0px) - 99px)',
+    '--sab': 'max(0px, env(safe-area-inset-bottom, 0px) - 34px)',
+  });
+  // Turned sideways, or Home Assistant's bar gone: measured again.
+  Object.assign(p.box, { top: 0, bottom: 852 });
+  p.on.resize();
+  assert.equal(p.set['--sat'], 'max(0px, env(safe-area-inset-top, 0px) - 0px)', 'a frame to the edge keeps all of it');
+});
+
+test('openGym keeps its own insets on its own page, by direct access, and in a frame it cannot measure', () => {
+  assert.deepEqual(framed({ frame: false }).set, {});
+  assert.deepEqual(framed({ path: '/' }).set, {});
+  assert.deepEqual(framed({ foreign: true }).set, {});
+  assert.deepEqual(framed({ top: 0, bottom: 0 }).set, {}, 'not shown yet');
+});
+
 test('upstream still uploads media with XMLHttpRequest PUT (when UPSTREAM_SRC is set)', { skip: !process.env.UPSTREAM_SRC && 'UPSTREAM_SRC not set' }, () => {
   const api = fs.readFileSync(new URL(`file://${process.env.UPSTREAM_SRC}/frontend/src/lib/api.js`), 'utf8');
   const upload = api.slice(api.indexOf('export function apiUpload'));

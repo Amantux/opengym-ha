@@ -103,7 +103,7 @@ RUN node -e '\
   if (n !== 1) { console.error(`index.html: expected one <head> element, found ${n}`); process.exit(1); } \
   fs.writeFileSync(f, html.replace(re, h => `${h}\n<script src="./ha-ingress.js?v=${process.argv[1]}"></script>\n<script src="./ha-coach.js?v=${process.argv[1]}"></script>\n<script src="./ha-rest.js?v=${process.argv[1]}"></script>\n<script src="./ha-coach-memory.js?v=${process.argv[1]}"></script>`));' \
   "${BUILD_VERSION}"
-# ha-ai-consent.js, the Coach consent sheet (contract §6.3), goes in after the scripts above,
+# ha-ai-consent.js, the Coach consent banner (contract §6.3), goes in after the scripts above,
 # beside the one ha-rest.js line the step above wrote. The build fails unless that line is there once.
 COPY gateway/web/ha-ai-consent.js /usr/share/nginx/html/ha-ai-consent.js
 RUN node -e '\
