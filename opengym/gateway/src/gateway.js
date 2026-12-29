@@ -9,7 +9,7 @@
 //   /ha/v1/training     -> who is training now, as a long poll (§7)
 //   /ha/llm/*           -> openGym's Coach, from loopback with its own key only (§6.3)
 //   /ha/coach-memory*   -> the Coach's memory and persona of the caller's own profile (§6.6)
-//   /og-ha/v1/coach-consent -> the Coach consent sheet, for the caller's own profile (§6.3)
+//   /og-ha/v1/coach-consent -> the Coach consent banner, for the caller's own profile (§6.3)
 //   any other peer      -> nginx untouched when direct access is on, else 403
 import http from 'node:http';
 import { callApi, ApiUnavailable } from './api.js';
@@ -193,7 +193,7 @@ export function createGateway({ config, internal, effectiveRoutineId, libraryNam
     }
   }
 
-  // The Coach consent sheet's routes (ai-consent.js), for the caller's own profile: the HA user
+  // The Coach consent banner's routes (ai-consent.js), for the caller's own profile: the HA user
   // ingress names, or with direct access the openGym session's own cookie (as coach-memory.js).
   async function consentRoute(req, res, peer) {
     let uid;

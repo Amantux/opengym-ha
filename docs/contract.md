@@ -274,6 +274,11 @@ the socket peer; drop `CF-Connecting-IP`.
    the upstream request aborted. Both headers are dropped from every request. Upstream's CSRF
    check and its media checks (type sniff, sha256, size, length and quota) then run on that `PUT`
    exactly as on a direct upload.
+   The same script counts the iPhone's notch and home bar once: a frame gets the whole screen's
+   `env(safe-area-inset-*)`, though Home Assistant already keeps this one clear of them, so it sets
+   upstream's `--sat` and `--sab` on `<html>` to each inset less the distance of the frame's edge
+   from the screen's (`frameElement`, same origin), again on load, resize and pageshow. Outside
+   ingress, or when the frame cannot be measured, upstream's own values stay.
 
 **Other peers:** `/mcp` → proxied to nginx (§6.1), because the endpoint authenticates itself with a
 scoped token. Anything else: `RESOLVED_DIRECT_ACCESS=true` → proxy untouched (upstream sign-in and
@@ -364,8 +369,10 @@ limits, temperature and tools are not passed on.
   at every hand-out, repair rounds included; a poll that reports another backend, or a
   withdrawal, drops that profile's queued jobs (an answer already being written is not recalled).
   `<state dir>/ai-consent.json` (0600) is `{"version": 2, "asked": entity id | null, "profiles":
-  {uid: {"<entity id>|<platform>": {consented_at, backend_label}}}}`: one yes per backend, so a
-  second never removes the first; `asked` is the entity the Coach last named, so the sheet names
+  {uid: {"<entity id>|<platform>": {consented_at, backend_label}}}, "rejected": {uid: {"<entity
+  id>|<platform>": {rejected_at, backend_label}}}}`: one yes per backend, so a second never removes
+  the first; a no is kept the same way, only so that the person is not asked again (what is sent
+  depends on a yes alone), until a yes to that backend replaces it; `asked` is the entity the Coach last named, so the sheet names
   it after a restart. The first shape (one `{consented_at, backend_label, backend_key}` per
   profile) is read as one yes. A write that fails keeps the change in memory (a withdrawal
   refuses at once), answers `500`, and is written again on the next change or poll. The one
@@ -409,21 +416,26 @@ limits, temperature and tools are not passed on.
   shorter of this and its own 570 s.
 
 **Page side** (`gateway/web/ha-ai-consent.js`): `GET /og-ha/v1/coach-consent` → `{"enabled",
-"backend": {"key", "label"} | null, "consented", "record": {"consented_at", "backend_label"} |
-null, "backup": {"key", "label", "consented"} | null, "outdated": true when the integration is too
+"backend": {"key", "label"} | null, "consented", "rejected", "record": {"consented_at",
+"backend_label"} | null, "backup": {"key", "label", "consented", "rejected"} | null, "outdated": true when the integration is too
 old to report backends}` for the caller's own profile: from the ingress peer, the Home Assistant user ingress names
 (`X-Remote-User-Id`, through `POST /internal/ha-session`; none → `401`, a disabled profile →
 `403`); from any other peer with direct access on, upstream's `GET /api/me` asked with the
 request's `Cookie` only (as §6.6; none → `401`; direct access off → `403`). A profile id in the
 request is never read. `POST` the same path, `Content-Type: application/json`, `Sec-Fetch-Site`
 absent or `same-origin`, and without it an `Origin`, when sent, of this host (else `403`):
-`{"action": "agree", "backend_key", "backup_key"?}` (`409` when either is no longer what it was) or `{"action":
-"withdraw"}` (every yes of the profile); `500` `{"error": "Could not save your answer; try
+`{"action": "agree", "backend_key", "backup_key"?}` (`409` when either is no longer what it was), `{"action":
+"reject", "backend_key"?, "backup_key"?}` (a no to each one named, at least one, and a yes to it
+goes; `409` likewise) or `{"action": "withdraw"}` (every yes of the profile, and a no to the
+backends of now); `500` `{"error": "Could not save your answer; try
 again."}` when it could not be written. The add-on log says at start how many profiles have
 agreed, and once an hour per profile id when a request was held back for consent. The page
-script shows the sheet on `#/coach` while `api/config` names provider `compatible` and there is no
-current yes; "Not now" holds it back for the browser session; a "Home Assistant AI" chip on the
-Coach screen opens it again, to withdraw.
+script asks on `#/coach` while `api/config` names provider `compatible`: a banner inside upstream's
+`.chat .chat-hdr` (on the Coach's other screens, or without that header, first in `#app`) with
+**Accept**, **Reject** and **Details**, a sheet with everything that is sent. It stays until it is
+answered; a no leaves a banner that says the Coach is off, with **Accept**; a backup without an
+answer is asked about alone. A "Home Assistant AI" row at the end of upstream's `.chat-menu .sect-b`
+(the chat's ⋯ menu) opens the sheet again, to change the answer.
 
 **Home Assistant context** (integration only): the entry option `coach_context` is
 `{profile id: [entity ids]}`, empty by default, set per profile in the options flow (menu entry
