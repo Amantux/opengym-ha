@@ -13,6 +13,9 @@ prompt; the add-on tells whose request it is from the pseudonym upstream does
 put in it (contract §6.3) and sends the profile id with the request. No id, or
 one that is not a current profile with picks, gets nothing: one profile's
 readings never go with another's request.
+
+Not called ``llm.py``: Home Assistant takes a module of that name for its own LLM
+tools platform and asks it for tools at every conversation.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_COACH_CONTEXT
+from .const import CONF_COACH_BACKUP, CONF_COACH_CONTEXT
 
 from .coordinator import (
     OpenGymClient,
@@ -84,6 +87,12 @@ def preferred_entity(hass: HomeAssistant) -> str | None:
     preferences = hass.data.get(DATA_PREFERENCES)
     entity_id = getattr(preferences, "gen_data_entity_id", None)
     return entity_id if isinstance(entity_id, str) else None
+
+
+def backup_entity(entry: OpenGymConfigEntry) -> str | None:
+    """The AI Task entity picked in the options to ask when the first gives no answer."""
+    entity_id = entry.options.get(CONF_COACH_BACKUP)
+    return entity_id if isinstance(entity_id, str) and entity_id else None
 
 
 def _integration_name(hass: HomeAssistant, domain: str) -> str:
@@ -244,6 +253,14 @@ async def _generate(hass: HomeAssistant, request: dict[str, Any], context: str =
     return result.data if isinstance(result.data, str) else json.dumps(result.data)
 
 
+def _time_limit(request: dict[str, Any]) -> float:
+    """Seconds the task may take: less when the add-on has a backup to ask after it."""
+    asked = request.get("timeout")
+    if isinstance(asked, (int, float)) and not isinstance(asked, bool) and asked > 0:
+        return min(asked, _TASK_TIMEOUT)
+    return _TASK_TIMEOUT
+
+
 async def _answer(
     hass: HomeAssistant,
     client: OpenGymClient,
@@ -258,7 +275,7 @@ async def _answer(
         await _post(client, answer)
         return
     try:
-        async with asyncio.timeout(_TASK_TIMEOUT):
+        async with asyncio.timeout(_time_limit(request)):
             context = (
                 await async_request_context(hass, entry, client, request) if entry else ""
             )
@@ -295,7 +312,10 @@ async def async_serve_coach(
                 await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
             entities = ai_task_entities(hass)
             data = await client.async_llm_poll(
-                entities, ai_task_backends(hass, entities), preferred_entity(hass)
+                entities,
+                ai_task_backends(hass, entities),
+                preferred_entity(hass),
+                backup_entity(entry),
             )
             if not data.get("enabled"):
                 wait = DISABLED_WAIT

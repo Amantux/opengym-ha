@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from datetime import timedelta
 from unittest.mock import patch
 
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNKNOWN
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
+from custom_components.opengym.binary_sensor import QUIET_HOLD
 from custom_components.opengym.const import DOMAIN
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
 
 from custom_components.opengym.tests.common import (
@@ -124,7 +128,75 @@ async def test_a_summary_read_before_the_fast_update_does_not_flip_it_back(hass,
     aioclient_mock.get(SUMMARY_URL, json=summary(_training(ALEX, False)))
     await coordinator.async_refresh()
     await hass.async_block_till_done()
+    assert coordinator.data[ALEX["id"]]["training"]["active"] is False
+
+
+# A phone locked between sets: openGym goes quiet, the workout goes on.
+
+STARTED = "2099-10-22T17:00:00.000Z"  # after every workout in common.py
+
+
+async def _go_quiet(hass, aioclient_mock, saved=None):
+    """Alex is training, then openGym says not; `saved` is the last workout by then."""
+    entry = await setup_entry(hass, aioclient_mock, summary(_training(ALEX, True, STARTED)))
+    after = _training(ALEX, False)
+    if saved is not None:
+        after["last_workout"] = {**ALEX["last_workout"], "id": "new", **saved}
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(SUMMARY_URL, json=summary(after))
+    entry.runtime_data.async_set_training({ALEX["id"]: {"active": False, "started_at": None}})
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _pass(hass, seconds):
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+    await hass.async_block_till_done()
+
+
+async def test_quiet_phone_keeps_the_sensor_on_for_a_while(hass, aioclient_mock):
+    entry = await _go_quiet(hass, aioclient_mock)
+    alex = _state(hass, entry, ALEX["id"])
+    assert alex.state == STATE_ON
+    assert alex.attributes["started_at"] == STARTED
+    # The rest of the integration (the shared voice device) still sees openGym's own answer.
+    assert entry.runtime_data.data[ALEX["id"]]["training"]["active"] is False
+
+    await _pass(hass, QUIET_HOLD - 30)
+    assert _state(hass, entry, ALEX["id"]).state == STATE_ON
+    await _pass(hass, QUIET_HOLD + 5)
+    alex = _state(hass, entry, ALEX["id"])
+    assert alex.state == STATE_OFF
+    assert alex.attributes["started_at"] is None
+
+
+async def test_finished_workout_turns_the_sensor_off_at_once(hass, aioclient_mock):
+    entry = await _go_quiet(
+        hass, aioclient_mock, {"started_at": STARTED, "ended_at": "2099-10-22T18:00:00.000Z"}
+    )
     assert _state(hass, entry, ALEX["id"]).state == STATE_OFF
+
+
+async def test_finished_workout_without_an_end_is_known_by_its_start(hass, aioclient_mock):
+    entry = await _go_quiet(hass, aioclient_mock, {"started_at": STARTED, "ended_at": None})
+    assert _state(hass, entry, ALEX["id"]).state == STATE_OFF
+
+
+async def test_phone_back_before_the_end_of_the_hold(hass, aioclient_mock):
+    entry = await _go_quiet(hass, aioclient_mock)
+    on = {"active": True, "started_at": STARTED}
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(SUMMARY_URL, json=summary(_training(ALEX, True, STARTED)))
+    entry.runtime_data.async_set_training({ALEX["id"]: on})
+    # The first hold is over with: its timer must not turn the sensor off.
+    await _pass(hass, QUIET_HOLD + 5)
+    assert _state(hass, entry, ALEX["id"]).state == STATE_ON
+
+
+async def test_unload_during_the_hold_leaves_no_timer(hass, aioclient_mock):
+    entry = await _go_quiet(hass, aioclient_mock)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
 
 
 async def test_without_the_route_the_summary_still_drives_the_sensor(hass, aioclient_mock):

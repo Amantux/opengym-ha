@@ -274,6 +274,11 @@ the socket peer; drop `CF-Connecting-IP`.
    the upstream request aborted. Both headers are dropped from every request. Upstream's CSRF
    check and its media checks (type sniff, sha256, size, length and quota) then run on that `PUT`
    exactly as on a direct upload.
+   The same script counts the iPhone's notch and home bar once: a frame gets the whole screen's
+   `env(safe-area-inset-*)`, though Home Assistant already keeps this one clear of them, so it sets
+   upstream's `--sat` and `--sab` on `<html>` to each inset less the distance of the frame's edge
+   from the screen's (`frameElement`, same origin), again on load, resize and pageshow. Outside
+   ingress, or when the frame cannot be measured, upstream's own values stay.
 
 **Other peers:** `/mcp` → proxied to nginx (§6.1), because the endpoint authenticates itself with a
 scoped token. Anything else: `RESOLVED_DIRECT_ACCESS=true` → proxy untouched (upstream sign-in and
@@ -364,8 +369,10 @@ limits, temperature and tools are not passed on.
   at every hand-out, repair rounds included; a poll that reports another backend, or a
   withdrawal, drops that profile's queued jobs (an answer already being written is not recalled).
   `<state dir>/ai-consent.json` (0600) is `{"version": 2, "asked": entity id | null, "profiles":
-  {uid: {"<entity id>|<platform>": {consented_at, backend_label}}}}`: one yes per backend, so a
-  second never removes the first; `asked` is the entity the Coach last named, so the sheet names
+  {uid: {"<entity id>|<platform>": {consented_at, backend_label}}}, "rejected": {uid: {"<entity
+  id>|<platform>": {rejected_at, backend_label}}}}`: one yes per backend, so a second never removes
+  the first; a no is kept the same way, only so that the person is not asked again (what is sent
+  depends on a yes alone), until a yes to that backend replaces it; `asked` is the entity the Coach last named, so the sheet names
   it after a restart. The first shape (one `{consented_at, backend_label, backend_key}` per
   profile) is read as one yes. A write that fails keeps the change in memory (a withdrawal
   refuses at once), answers `500`, and is written again on the next change or poll. The one
@@ -375,14 +382,23 @@ limits, temperature and tools are not passed on.
   `profile: null` is refused. A line inside any message that starts `===` gets a space in front,
   so no text can pass as one of the sections; `profile` is read from the original request.
 
+- **Backup** (`backup` of the last poll): asked once, with the same instructions, when the first
+  AI fails in any way, is unavailable, or has not answered in 5 minutes. Only with the profile's
+  own yes to that backend too (checked when the request arrives and again at the hand-out);
+  without one the request behaves as if there were no backup. Never the first entity itself; with
+  no preferred entity the backup is the first one. Repairs go to whichever AI gave the answer. If
+  both fail it is `503` when either failure was a passing one, else `422`. "Test the Coach" uses
+  the backup too. The add-on log names both entities each time the backup is asked.
+
 **Home Assistant side** (integration token, any peer):
 - `POST /ha/v1/llm/poll {"entities": [ai_task ids], "backends": [{"entity_id", "platform",
-  "label"}], "preferred": entity id | null}` → `{"enabled", "request": null |
+  "label"}], "preferred": entity id | null, "backup": entity id | null}` → `{"enabled", "request": null |
   {"id", "model": entity id | null, "instructions", "profile": profile id | null}}`, held up to
   25 s. Off: at once. `backends` names each entity with the integration that provides it (entity
   registry platform; label `<friendly name> (<integration name>)`, at most 120 characters, one
-  line); `preferred` is the AI tasks preference. An older integration sends neither: then no
-  request is sent (no backend, `503`). `profile` is whose request it is: the handle in the user
+  line); `preferred` is the AI tasks preference. `backup` is the entry option
+  `coach_backup`. An older integration sends no `backends`: then no request is sent (no backend,
+  `503`, whose message says to restart Home Assistant). `profile` is whose request it is: the handle in the user
   message of the ORIGINAL request, read only from upstream's own layout (`prompt.js`
   `buildPromptParts`: exactly one user message starting `## Payload`, a ```` ```json ```` fence,
   the payload as one line of JSON, parsed whole, its `meta.profile`), looked up with
@@ -395,23 +411,31 @@ limits, temperature and tools are not passed on.
   integration's; a job with a `profile` and no `model`: it runs on exactly that entity or not at
   all) or `"timeout"` (the integration's 570 s limit). `error` is a fixed sentence per case; the AI
   integration's own words go to Home Assistant's log only.
-- The request also carries `"platform"` when the gateway pinned it (above).
+- The request also carries `"platform"` when the gateway pinned it (above), and `"timeout"`
+  (seconds) when there is a backup to ask after it: the integration then stops that AI task at the
+  shorter of this and its own 570 s.
 
 **Page side** (`gateway/web/ha-ai-consent.js`): `GET /og-ha/v1/coach-consent` → `{"enabled",
-"backend": {"key", "label"} | null, "consented", "record": {"consented_at", "backend_label"} |
-null}` for the caller's own profile: from the ingress peer, the Home Assistant user ingress names
+"backend": {"key", "label"} | null, "consented", "rejected", "record": {"consented_at",
+"backend_label"} | null, "backup": {"key", "label", "consented", "rejected"} | null, "outdated": true when the integration is too
+old to report backends}` for the caller's own profile: from the ingress peer, the Home Assistant user ingress names
 (`X-Remote-User-Id`, through `POST /internal/ha-session`; none → `401`, a disabled profile →
 `403`); from any other peer with direct access on, upstream's `GET /api/me` asked with the
 request's `Cookie` only (as §6.6; none → `401`; direct access off → `403`). A profile id in the
 request is never read. `POST` the same path, `Content-Type: application/json`, `Sec-Fetch-Site`
 absent or `same-origin`, and without it an `Origin`, when sent, of this host (else `403`):
-`{"action": "agree", "backend_key"}` (`409` when that is no longer the backend) or `{"action":
-"withdraw"}` (every yes of the profile); `500` `{"error": "Could not save your answer; try
+`{"action": "agree", "backend_key", "backup_key"?}` (`409` when either is no longer what it was), `{"action":
+"reject", "backend_key"?, "backup_key"?}` (a no to each one named, at least one, and a yes to it
+goes; `409` likewise) or `{"action": "withdraw"}` (every yes of the profile, and a no to the
+backends of now); `500` `{"error": "Could not save your answer; try
 again."}` when it could not be written. The add-on log says at start how many profiles have
 agreed, and once an hour per profile id when a request was held back for consent. The page
-script shows the sheet on `#/coach` while `api/config` names provider `compatible` and there is no
-current yes; "Not now" holds it back for the browser session; a "Home Assistant AI" chip on the
-Coach screen opens it again, to withdraw.
+script asks on `#/coach` while `api/config` names provider `compatible`: a banner inside upstream's
+`.chat .chat-hdr` (on the Coach's other screens, or without that header, first in `#app`) with
+**Accept**, **Reject** and **Details**, a sheet with everything that is sent. It stays until it is
+answered; a no leaves a banner that says the Coach is off, with **Accept**; a backup without an
+answer is asked about alone. A "Home Assistant AI" row at the end of upstream's `.chat-menu .sect-b`
+(the chat's ⋯ menu) opens the sheet again, to change the answer.
 
 **Home Assistant context** (integration only): the entry option `coach_context` is
 `{profile id: [entity ids]}`, empty by default, set per profile in the options flow (menu entry
@@ -455,6 +479,12 @@ Page-side only, under ingress. Mirrors openGym's rest bar (`#timer.rest`) to the
 `timer.opengym_rest` with the signed-in session of the surrounding Home Assistant page: `start`
 with the seconds left, `pause`, `cancel` on an early skip. A rest that runs out finishes in Home
 Assistant by itself. No helper, no calls. Like §6.4 it reads upstream markup: check after a sync.
+Phones suspend the page and drop its connection, so:
+- After 2 s without a tick the page was asleep: nothing is sent for 1 s, until openGym has redrawn
+  the bar, which still shows the time from before.
+- Nothing is sent while the Home Assistant page is disconnected.
+- A call that fails is made again from the bar as it is then, after 2 s, doubling to 30 s, until it
+  works or the rest is over. Home Assistant's own error pop-up is off for these calls.
 
 ### 6.6 The Coach's memory and persona (`gateway/src/coach-memory.js`, patch 0002, `gateway/web/ha-coach-memory.js`)
 
@@ -760,7 +790,7 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
   dismisses HA 2024.11's `config_entry_reconfigure` notification once no reauth flow remains,
   and reloads the entry when it is `LOADED`, `SETUP_RETRY` or `SETUP_ERROR`.
 - Polls `GET /ha/v1/summary` every 60 s.
-- **Coach requests** (`llm.py`, add-on entries only): a background task holds
+- **Coach requests** (`coach_llm.py`, add-on entries only): a background task holds
   `POST /ha/v1/llm/poll` with the `ai_task` entities that can generate data, runs
   `ai_task.async_generate_data` (no `llm_api`, so the model gets no Home Assistant tools), at most
   two at once, and posts the result. It waits 60 s while the option is off, 15 s after an error,
@@ -821,8 +851,12 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
   old, or, without a usable `ended_at`, the date is today or yesterday in HA's time zone.
 - Binary sensor `Workout in progress` per profile (`binary_sensor`, unique id
   `{entry_id}_{profile_id}_training`, device class `running`): `training.active`, unknown when the
-  summary has no boolean there; attribute `started_at`. Polled with the summary (60 s), so it can
-  lag the app by up to about a minute on top of upstream's own TTL.
+  summary has no boolean there; attribute `started_at`. Follows `GET /ha/v1/training`, else the
+  summary (60 s). When `active` goes from true to false the sensor stays on, `started_at`
+  included, until `last_workout` ended (or, with no end, started) at or after that `started_at`,
+  at most 10 min: upstream drops a hidden page after 45 s, which is what a locked phone looks
+  like. A refresh is asked for at once, so a saved workout ends it early. The sensor only: the
+  coordinator's `training`, and so who a shared voice device takes the speaker for, is unchanged.
 - Event `opengym_personal_record` `{profile_id, profile_name, date, routine_name, records}`
   fires right after `opengym_workout_completed`, for the same workout, when its
   `last_workout.records` holds at least one object (non-objects are dropped).

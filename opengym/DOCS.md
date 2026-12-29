@@ -164,10 +164,11 @@ workout open in openGym, and its `started_at` attribute says when the workout st
 only that, the same as openGym's own admin list shows: never the routine, the exercise or the
 sets. openGym counts a workout as in progress while the workout screen is open and checking in
 (every 20 seconds). Home Assistant keeps a request open at the add-on, so the sensor turns on
-within a few seconds of the workout starting. It turns off when openGym considers the workout
-over: within a few seconds when the workout is finished or closed, otherwise when openGym's own
-timeout runs out, about a minute after the app stops checking in (sooner when the page is merely
-hidden). With an older add-on the sensor still works, from the regular once-a-minute update.
+within a few seconds of the workout starting. It turns off within about a minute of the workout
+being finished. A phone that locks between sets stops checking in too, so without a finished
+workout the sensor stays on for another 10 minutes, and turns off then if the app has not come
+back. That is also how long it takes when a workout is thrown away. With an older add-on the
+sensor still works, from the regular once-a-minute update.
 
 The sensor and its `started_at` are visible to anyone who can see entities in Home Assistant, like
 every openGym sensor. In openGym itself, who is training now is shown to admins only: if that
@@ -468,12 +469,24 @@ Assistant connects.
 
 - The Coach uses your **preferred** AI Task entity. To use another, pick it as the model in the
   Coach settings.
+- **A backup AI** is optional: **Settings → Devices & services → openGym → Configure → Backup AI
+  for the Coach**. It is asked when the first AI fails, is not available or has not answered in 5
+  minutes. Pick an entity from another provider: two models at one provider are usually down
+  together. The training data then goes to the backup as well, so each person is asked to agree to
+  it the next time they open the Coach; until they do, only the first AI is asked for them. The
+  add-on log says each time the backup was asked.
+- If the Coach says Home Assistant is **still running an older openGym integration**, restart Home
+  Assistant: the add-on has updated the integration's files, but Home Assistant loads them only at
+  a restart.
 - **Where your data goes:** to whichever AI that entity uses; if it is a cloud service, the
   training data goes to that service, at its price. openGym itself does not ask about this path
   (it only sees the add-on, at `127.0.0.1`, and treats that as local), so **the add-on asks
   instead**: the first time a person opens the Coach, from the Home Assistant sidebar or (with
-  direct access) on openGym's own address, a sheet says what is sent and names the AI Task entity
-  and the integration behind it, with **Agree** and **Not now**. Until that profile agrees, **none
+  direct access) on openGym's own address, a banner under the Coach's name says where the training
+  data goes, naming the AI Task entity and the integration behind it, with **Accept**, **Reject**
+  and **Details** (everything that is sent). The answer is kept for the profile on every device.
+  After **Reject** the banner says the Coach is off and keeps an **Accept** button. Until that
+  profile accepts, **none
   of its Coach requests leave openGym**, automatic reviews included: the Coach says its AI "is
   having an outage", and a scheduled review is tried again every 15 minutes (refused at once,
   nothing sent) so it runs soon after the person agrees. **After updating to this version every
@@ -481,8 +494,8 @@ Assistant connects.
   the profile id of a request it held back (at most once an hour per profile). Each request is
   pinned to the exact entity agreed to: if Home Assistant switches to another entity or
   integration, nothing runs on it until each person agrees again, and a yes to one entity is kept
-  when someone also agrees to another. The **Home Assistant AI** button at the top of the Coach
-  screen opens the sheet again, to see where the data goes or to **Withdraw consent**, which
+  when someone also agrees to another. **Home Assistant AI** in the Coach chat's **⋯** menu
+  shows the answer, where the data goes, and **Withdraw consent**, which
   stops sending at once, including the add-on's own retries of an answer in progress.
   **Test the Coach** needs nobody's agreement: it sends a fixed sentence and no one's data.
 - **Answers are checked by the add-on.** Home Assistant's AI is not told the exact answer format
@@ -522,7 +535,8 @@ until you do.
 
 Create a **Timer** helper named `opengym_rest` (Settings → Devices & services → Helpers), so its
 entity id is `timer.opengym_rest`. While openGym is open from the sidebar, each rest starts,
-pauses and cancels that timer, and Home Assistant counts it down even if the phone locks. For a
+pauses and cancels that timer, and Home Assistant counts it down even if the phone locks. If the
+connection to Home Assistant drops, the page catches up with the time left once it is back. For a
 notification when the rest is over:
 
 ```yaml

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from homeassistant.const import ATTR_SUPPORTED_FEATURES
 from homeassistant.data_entry_flow import FlowResultType
 
-from custom_components.opengym import llm
+from custom_components.opengym import coach_llm
 from custom_components.opengym.const import CONF_COACH_CONTEXT
 
 from custom_components.opengym.coordinator import OpenGymConnectionError
@@ -59,7 +59,7 @@ async def _context(hass, entry, profile: Any = None) -> str:
     request: dict[str, Any] = {"id": "j", "instructions": REQUEST}
     if profile is not None:
         request["profile"] = profile
-    return await llm.async_request_context(hass, entry, entry.runtime_data.client, request)
+    return await coach_llm.async_request_context(hass, entry, entry.runtime_data.client, request)
 
 
 SLEEP = "- Sleep duration: 5.1 h (updated just now)"
@@ -68,8 +68,8 @@ SLEEP = "- Sleep duration: 5.1 h (updated just now)"
 async def test_nothing_picked_passes_the_instructions_through(hass, aioclient_mock):
     _states(hass)
     entry = await _entry(hass, aioclient_mock, [ALEX], None)
-    assert llm.context_entities(entry, ALEX["id"]) == []
-    assert llm.with_context(REQUEST, await _context(hass, entry, ALEX["id"])) is REQUEST
+    assert coach_llm.context_entities(entry, ALEX["id"]) == []
+    assert coach_llm.with_context(REQUEST, await _context(hass, entry, ALEX["id"])) is REQUEST
 
 
 async def test_picked_entities_only(hass, aioclient_mock):
@@ -78,7 +78,7 @@ async def test_picked_entities_only(hass, aioclient_mock):
         hass, aioclient_mock, [ALEX], {ALEX["id"]: ["sensor.sleep", "sensor.hrv", "sensor.gone"]}
     )
     block = await _context(hass, entry, ALEX["id"])
-    assert block.splitlines() == [llm.CONTEXT_HEADING, SLEEP]
+    assert block.splitlines() == [coach_llm.CONTEXT_HEADING, SLEEP]
     assert "987654" not in block
     assert "Bank balance" not in block
 
@@ -90,8 +90,8 @@ async def test_each_profile_gets_its_own_picks_and_never_another_profiles(hass, 
     entry = await _entry(hass, aioclient_mock, [ALEX, SAM], picks)
     alex = await _context(hass, entry, ALEX["id"])
     sam = await _context(hass, entry, SAM["id"])
-    assert alex.splitlines() == [llm.CONTEXT_HEADING, SLEEP]
-    assert sam.splitlines() == [llm.CONTEXT_HEADING, "- Steps: 12000 (updated just now)"]
+    assert alex.splitlines() == [coach_llm.CONTEXT_HEADING, SLEEP]
+    assert sam.splitlines() == [coach_llm.CONTEXT_HEADING, "- Steps: 12000 (updated just now)"]
 
 
 async def test_a_profile_without_picks_gets_nothing_while_another_has_some(hass, aioclient_mock):
@@ -135,7 +135,7 @@ async def test_odd_attributes_neither_raise_nor_stall(hass, aioclient_mock):
         hass, aioclient_mock, [ALEX], {ALEX["id"]: ["sensor.odd", "sensor.sleep"]}
     )
     assert (await _context(hass, entry, ALEX["id"])).splitlines() == [
-        llm.CONTEXT_HEADING,
+        coach_llm.CONTEXT_HEADING,
         "- sensor.odd: 7 (updated just now)",
         SLEEP,
     ]
@@ -162,7 +162,7 @@ async def test_at_most_twenty(hass, aioclient_mock):
         hass, aioclient_mock, [ALEX], {ALEX["id"]: [f"sensor.s{i}" for i in range(30)]}
     )
     block = await _context(hass, entry, ALEX["id"])
-    assert len(block.splitlines()) == 1 + llm.CONTEXT_MAX_ENTITIES
+    assert len(block.splitlines()) == 1 + coach_llm.CONTEXT_MAX_ENTITIES
 
 
 async def test_ai_task_gets_the_block_and_no_tools(hass):
@@ -177,8 +177,8 @@ async def test_ai_task_gets_the_block_and_no_tools(hass):
         patch.dict(sys.modules, {"homeassistant.components.ai_task": fake}),
         patch.object(components, "ai_task", fake, create=True),
     ):
-        assert await llm._generate(hass, {"instructions": REQUEST}) == "ok"
-        assert await llm._generate(hass, {"instructions": REQUEST}, "CTX") == "ok"
+        assert await coach_llm._generate(hass, {"instructions": REQUEST}) == "ok"
+        assert await coach_llm._generate(hass, {"instructions": REQUEST}, "CTX") == "ok"
     first, second = (c.kwargs for c in asked.call_args_list)
     assert first["instructions"] == REQUEST
     assert second["instructions"] == f"{REQUEST}\n\nCTX"
@@ -189,7 +189,7 @@ async def test_options_flow_one_profile_goes_straight_to_its_entities(hass, aioc
     entry = await _entry(hass, aioclient_mock, [ALEX], None)
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["coach_context", "shared_devices"]
+    assert result["menu_options"] == ["coach_context", "coach_backup", "shared_devices"]
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "coach_context"}
     )
@@ -264,7 +264,7 @@ async def test_serve_loop_attaches_only_the_requesting_profiles_readings(hass, a
     told: dict[str, str] = {}
     done = asyncio.Event()
 
-    async def poll(self, entities, backends=None, preferred=None):
+    async def poll(self, entities, backends=None, preferred=None, backup=None):
         if queue:
             return queue.pop()
         await asyncio.sleep(3600)
@@ -281,7 +281,7 @@ async def test_serve_loop_attaches_only_the_requesting_profiles_readings(hass, a
     with (
         patch(f"{client}.async_llm_poll", poll),
         patch(f"{client}.async_llm_result", result),
-        patch.object(llm, "_generate", generate),
+        patch.object(coach_llm, "_generate", generate),
     ):
         entry = make_entry(hass)
         hass.config_entries.async_update_entry(
@@ -295,6 +295,6 @@ async def test_serve_loop_attaches_only_the_requesting_profiles_readings(hass, a
             await done.wait()
         assert await hass.config_entries.async_unload(entry.entry_id)
 
-    assert told["alex"].splitlines() == [llm.CONTEXT_HEADING, SLEEP]
-    assert told["sam"].splitlines() == [llm.CONTEXT_HEADING, "- Steps: 12000 (updated just now)"]
+    assert told["alex"].splitlines() == [coach_llm.CONTEXT_HEADING, SLEEP]
+    assert told["sam"].splitlines() == [coach_llm.CONTEXT_HEADING, "- Steps: 12000 (updated just now)"]
     assert told["none"] == ""
