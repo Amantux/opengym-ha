@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Security:** the add-on now runs on Node.js 26.15.1, which fixes a critical flaw in how Node.js reads JSON (CVE-2026-143945). openGym itself is still 1.4.7. Please update soon, above all if you have turned on direct access.
+
 ## 0.7.2
 
 - Home Assistant no longer logs "Error getting tools from LLM platform opengym" each time someone talks to one of its conversation agents. The openGym tools those agents use are unchanged. Restart Home Assistant after the update to load it.
