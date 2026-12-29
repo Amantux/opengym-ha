@@ -33,7 +33,7 @@ RUN for name in $(grep -o '\${[A-Z_][A-Z0-9_]*}' /etc/nginx/templates/default.co
 # api/coach/core), which is why upstream publishes it as an image and not a folder.
 FROM ghcr.io/duartesantos8/opengym-mcp:1.4.7@sha256:866898bef0fef128bfbb3e469188f9bacd6e66c71e657354c322acf22ff0d7a3 AS mcp
 
-FROM ghcr.io/duartesantos8/opengym-api:1.4.7@sha256:8f66d869af24b6c41cdb847f4ade24a42eae0d415389a6e2a51e9899fd2f4056
+FROM ghcr.io/duartesantos8/opengym-api:1.4.7@sha256:a3ce0f7d77d6b7f5a4bc4388b366094621eb22ada1c0c49b8611af750fe89fb7
 
 # Passed by the Supervisor. "dev" marks a hand build.
 ARG BUILD_VERSION=dev
