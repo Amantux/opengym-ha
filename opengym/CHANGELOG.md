@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.4
+
+- The question whether the Coach may use Home Assistant's AI is now a banner under the Coach's name, with **Accept**, **Reject** and **Details**, instead of a sheet and a button that covered the title. Your answer is kept on every device. After **Reject** the banner says the Coach is off and lets you accept later. If you already agreed, nothing is asked again. To change your answer, open the Coach chat's **⋯** menu and tap **Home Assistant AI**.
+- In the Home Assistant app on an iPhone, openGym no longer leaves an empty band at the top and bottom of every screen.
+
+## 0.7.3
+
+- **Security:** the add-on now runs on Node.js 26.15.1, which fixes a critical flaw in how Node.js reads JSON (CVE-2026-143945). openGym itself is still 1.4.7. Please update soon, above all if you have turned on direct access.
+
+## 0.7.2
+
+- Home Assistant no longer logs "Error getting tools from LLM platform opengym" each time someone talks to one of its conversation agents. The openGym tools those agents use are unchanged. Restart Home Assistant after the update to load it.
+
 ## 0.7.1
 
 - The rest timer in Home Assistant (`timer.opengym_rest`) no longer starts by mistake, or shows "Failed to perform the action timer/start. connection lost", when a phone wakes up during or after a rest. If the connection drops just as a rest starts or is skipped, openGym now tries again with the time that is left.

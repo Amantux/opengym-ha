@@ -101,6 +101,50 @@ test('a withdrawal that cannot be saved still refuses at once, says so, and is w
   assert.equal(read.allows('uidA', null), false, 'the withdrawal reached the disk');
 });
 
+test('a no is kept per backend, sends nothing, and gives way to a later yes', () => {
+  const dir = tmpDir('gw-consent-');
+  const c = createAiConsent({ stateDir: dir });
+  let changes = 0;
+  c.onChange(() => { changes += 1; });
+  c.report({ ...report([OPENAI, OLLAMA], 'ai_task.openai'), backup: 'ai_task.ollama' });
+  changes = 0;
+  const [first, second] = ['ai_task.openai|openai_conversation', 'ai_task.ollama|ollama'];
+  assert.equal(c.reject('uidA', 'ai_task.other|x'), 'changed', 'not the backend the person was shown');
+  assert.equal(c.reject('uidA', null, null), 'changed', 'a no to nothing');
+  assert.equal(c.reject('uidA', first, second), 'ok');
+  assert.equal(changes, 0, 'nothing that was allowed stopped being so');
+  let v = createAiConsent({ stateDir: dir });
+  v.report({ ...report([OPENAI, OLLAMA], 'ai_task.openai'), backup: 'ai_task.ollama' });
+  assert.deepEqual([v.view('uidA').rejected, v.view('uidA').backup.rejected, v.view('uidB').rejected], [true, true, false], 'kept, and only for A');
+  assert.equal(v.allows('uidA', null), false);
+  assert.equal(v.count(), 0, 'not counted as agreed');
+
+  // A yes replaces it; then a no to the backup alone leaves the first AI on.
+  assert.equal(c.agree('uidA', first, second), 'ok');
+  assert.deepEqual([c.view('uidA').consented, c.view('uidA').rejected, c.view('uidA').backup.rejected], [true, false, false]);
+  assert.equal(c.reject('uidA', null, second), 'ok');
+  assert.equal(changes, 1, 'the bridge hears that a yes is gone');
+  assert.deepEqual([c.allows('uidA', null), c.allowsBackup('uidA', null)], [true, false]);
+  assert.equal(c.view('uidA').backup.rejected, true);
+
+  // Another AI is another question; withdrawing leaves the ones of now switched off.
+  c.report(report([OPENAI, OLLAMA, { entity_id: 'ai_task.new', platform: 'x', label: 'New' }], 'ai_task.new'));
+  assert.equal(c.view('uidA').rejected, false, 'asked about the new one');
+  c.report(report([OPENAI], 'ai_task.openai'));
+  assert.equal(c.withdraw('uidA'), 'ok');
+  assert.deepEqual([c.view('uidA').consented, c.view('uidA').rejected], [false, true]);
+});
+
+test('a no that cannot be saved still refuses at once', () => {
+  const dir = tmpDir('gw-consent-');
+  const c = createAiConsent({ stateDir: dir, log: { log() {}, warn() {}, error() {} } });
+  c.report(report([OPENAI], 'ai_task.openai'));
+  c.agree('uidA', 'ai_task.openai|openai_conversation');
+  fs.mkdirSync(path.join(dir, 'ai-consent.json.tmp'));
+  assert.equal(c.reject('uidA', 'ai_task.openai|openai_conversation'), 'unsaved');
+  assert.equal(c.allows('uidA', null), false);
+});
+
 test('another backend asks again: a new preferred entity, or the same entity from another integration', () => {
   const c = createAiConsent({ stateDir: tmpDir('gw-consent-') });
   c.report(report([OPENAI, OLLAMA], 'ai_task.openai'));
@@ -275,8 +319,11 @@ async function page({ peer = INGRESS_PEER, enabled = true } = {}) {
 test('the page agrees and withdraws for the ingress user\'s own profile only', async () => {
   const p = await page();
   const first = json(await p.call('GET', 'ha-one'));
-  assert.deepEqual(first, { enabled: true, backend: { key: 'ai_task.openai|openai_conversation', label: 'OpenAI AI Task (OpenAI)' }, backup: null, outdated: false, consented: false, record: null });
+  assert.deepEqual(first, { enabled: true, backend: { key: 'ai_task.openai|openai_conversation', label: 'OpenAI AI Task (OpenAI)' }, backup: null, outdated: false, consented: false, rejected: false, record: null });
   json(await p.call('GET', 'ha-two')); // u2
+  assert.equal(json(await p.call('POST', 'ha-one', { action: 'reject', backend_key: first.backend.key })).rejected, true);
+  assert.equal(json(await p.call('GET', 'ha-two')).rejected, false);
+  assert.equal((await p.call('POST', 'ha-one', { action: 'reject' })).status, 409, 'a no to nothing');
   const agreed = await p.call('POST', 'ha-one', { action: 'agree', backend_key: first.backend.key, profile: 'u2' });
   assert.equal(agreed.status, 200);
   assert.equal(json(agreed).consented, true);

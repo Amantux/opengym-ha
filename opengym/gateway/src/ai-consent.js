@@ -13,8 +13,13 @@
 // A poll may also name a backup entity, asked when the first one gives no answer. It is another
 // place the data goes, so it needs its own yes; without one only the first is ever asked.
 //
+// A no is kept too, per backend like a yes, so that the question is not put again on every visit
+// and every device. It changes nothing about what is sent (only a yes does); a later yes to that
+// backend replaces it, and a backend nobody answered for is still asked about.
+//
 // State: <stateDir>/ai-consent.json, 0600, { version: 2, asked: <entity id> | null, profiles:
-// { <uid>: { <backend key>: { consented_at, backend_label } } } }. `asked` is the entity the
+// { <uid>: { <backend key>: { consented_at, backend_label } } }, rejected: { <uid>:
+// { <backend key>: { rejected_at, backend_label } } } }. `asked` is the entity the
 // Coach last asked for (null: the preferred one), kept so the page names the right one after a
 // restart. The first shape ({ profiles: { <uid>: { consented_at, backend_label, backend_key } } })
 // is read as one yes per profile.
@@ -48,9 +53,12 @@ export const backendKey = b => `${b.entity_id}|${b.platform}`;
 const KEY_SHAPE = /^ai_task\.[a-z0-9_]{1,120}\|[a-z0-9_]{0,64}$/;
 const isYes = r => !!r && typeof r === 'object' && typeof r.consented_at === 'string' && typeof r.backend_label === 'string';
 
-/** The saved state, either shape, as { asked, profiles: { uid: { key: yes } } }; bad entries out. */
+const isNo = r => !!r && typeof r === 'object' && typeof r.rejected_at === 'string' && typeof r.backend_label === 'string';
+
+/** The saved state, either shape, as { asked, profiles: { uid: { key: yes } }, rejected: { uid:
+ *  { key: no } } }; bad entries out. */
 export function readState(read) {
-  const out = { asked: null, profiles: {} };
+  const out = { asked: null, profiles: {}, rejected: {} };
   if (!read || typeof read !== 'object' || !read.profiles || typeof read.profiles !== 'object') return out;
   if (typeof read.asked === 'string' && ENTITY_ID.test(read.asked)) out.asked = read.asked;
   for (const [uid, r] of Object.entries(read.profiles)) {
@@ -63,12 +71,18 @@ export function readState(read) {
     }
     if (Object.keys(yes).length) out.profiles[uid] = yes;
   }
+  for (const [uid, r] of Object.entries(read.rejected && typeof read.rejected === 'object' ? read.rejected : {})) {
+    if (!PROFILE_ID.test(uid) || !r || typeof r !== 'object') continue;
+    const no = {};
+    for (const [key, n] of Object.entries(r)) if (KEY_SHAPE.test(key) && isNo(n)) no[key] = { rejected_at: n.rejected_at, backend_label: n.backend_label };
+    if (Object.keys(no).length) out.rejected[uid] = no;
+  }
   return out;
 }
 
 export function createAiConsent({ stateDir, now = () => Date.now(), log = console }) {
   const file = path.join(stateDir, 'ai-consent.json');
-  let state = { asked: null, profiles: {} };
+  let state = { asked: null, profiles: {}, rejected: {} };
   try {
     state = readState(JSON.parse(fs.readFileSync(file, 'utf8')));
   } catch (err) {
@@ -116,7 +130,13 @@ export function createAiConsent({ stateDir, now = () => Date.now(), log = consol
     return first && second && first.entity_id !== second.entity_id ? second : null;
   }
 
-  const yesOf = uid => (typeof uid === 'string' && PROFILE_ID.test(uid) && Object.hasOwn(state.profiles, uid) ? state.profiles[uid] : {});
+  const answers = (of, uid) => (typeof uid === 'string' && PROFILE_ID.test(uid) && Object.hasOwn(of, uid) ? of[uid] : {});
+  const yesOf = uid => answers(state.profiles, uid);
+  const noOf = uid => answers(state.rejected, uid);
+  const without = (map, keys) => Object.fromEntries(Object.entries(map).filter(([k]) => !keys.includes(k)));
+  /** `of` with `uid`'s answers replaced; nobody is kept with none. */
+  const withAnswers = (of, uid, map) => (Object.keys(map).length ? { ...of, [uid]: map } : without(of, [uid]));
+  const noTo = list => Object.fromEntries(list.map(b => [backendKey(b), { rejected_at: new Date(now()).toISOString(), backend_label: b.label }]));
   const latest = yes => Object.values(yes).sort((a, b) => (a.consented_at < b.consented_at ? 1 : -1))[0] || null;
 
   return {
@@ -166,11 +186,13 @@ export function createAiConsent({ stateDir, now = () => Date.now(), log = consol
       const mine = backend && Object.hasOwn(yes, backendKey(backend)) ? yes[backendKey(backend)] : null;
       const r = mine || latest(yes);
       const second = backupFor(state.asked);
+      const no = noOf(uid);
       return {
         backend: backend ? { key: backendKey(backend), label: backend.label } : null,
-        backup: second ? { key: backendKey(second), label: second.label, consented: Object.hasOwn(yes, backendKey(second)) } : null,
+        backup: second ? { key: backendKey(second), label: second.label, consented: Object.hasOwn(yes, backendKey(second)), rejected: Object.hasOwn(no, backendKey(second)) } : null,
         outdated,
         consented: !!mine,
+        rejected: !mine && !!backend && Object.hasOwn(no, backendKey(backend)),
         record: r ? { consented_at: r.consented_at, backend_label: r.backend_label } : null,
       };
     },
@@ -183,16 +205,40 @@ export function createAiConsent({ stateDir, now = () => Date.now(), log = consol
       const mine = yesOf(uid);
       const given = Object.fromEntries(shown.filter(([k]) => !Object.hasOwn(mine, k))
         .map(([k, b]) => [k, { consented_at: new Date(now()).toISOString(), backend_label: b.label }]));
-      state = { ...state, profiles: { ...state.profiles, [uid]: { ...mine, ...given } } };
+      state = {
+        ...state,
+        profiles: { ...state.profiles, [uid]: { ...mine, ...given } },
+        rejected: withAnswers(state.rejected, uid, without(noOf(uid), shown.map(([k]) => k))),
+      };
       if (save()) return 'ok';
       state = before; // never a yes that is not on disk
       return 'unsaved';
     },
-    /** Every yes of `uid`, at once in memory whatever the disk says. -> 'ok' | 'unsaved'. */
+    /** A no to the backend the person was shown (`key`, null: the question was only about the
+     *  backup) and to the backup (`second`) when it was shown. A yes to either goes, at once in
+     *  memory whatever the disk says. -> 'ok' | 'changed' | 'unsaved'. */
+    reject(uid, key, second = null) {
+      const shown = [...(key === null ? [] : [[key, backendFor(state.asked)]]), ...(second === null ? [] : [[second, backupFor(state.asked)]])];
+      if (!PROFILE_ID.test(uid) || !shown.length || shown.some(([k, b]) => !b || k !== backendKey(b))) return 'changed';
+      const had = shown.some(([k]) => Object.hasOwn(yesOf(uid), k));
+      state = {
+        ...state,
+        profiles: withAnswers(state.profiles, uid, without(yesOf(uid), shown.map(([k]) => k))),
+        rejected: { ...state.rejected, [uid]: { ...noOf(uid), ...noTo(shown.map(([, b]) => b)) } },
+      };
+      if (had) changed();
+      return save() ? 'ok' : 'unsaved';
+    },
+    /** Every yes of `uid`, at once in memory whatever the disk says, and a no to the backends of
+     *  now, so the page shows it as off and does not ask again. -> 'ok' | 'unsaved'. */
     withdraw(uid) {
       if (!Object.hasOwn(state.profiles, uid)) return unsaved && !save() ? 'unsaved' : 'ok';
-      const { [uid]: _gone, ...rest } = state.profiles;
-      state = { ...state, profiles: rest };
+      const current = [backendFor(state.asked), backupFor(state.asked)].filter(Boolean);
+      state = {
+        ...state,
+        profiles: without(state.profiles, [uid]),
+        rejected: withAnswers(state.rejected, uid, { ...noOf(uid), ...noTo(current) }),
+      };
       changed();
       return save() ? 'ok' : 'unsaved';
     },
@@ -207,8 +253,8 @@ export const AI_CONSENT_PATH = '/og-ha/v1/coach-consent';
 const sameHost = (origin, host) => { try { return new URL(origin).host === String(host || ''); } catch { return false; } };
 const UNSAVED = { error: 'Could not save your answer; try again.' };
 
-/** GET: what to show. POST {action: 'agree', backend_key, backup_key?} or {action: 'withdraw'}. `uid` is the
- *  caller's own profile, from ingress or (direct access) its own openGym session. */
+/** GET: what to show. POST {action: 'agree', backend_key, backup_key?}, {action: 'reject',
+ *  backend_key?, backup_key?} (at least one) or {action: 'withdraw'}. `uid` is the caller's own profile, from ingress or (direct access) its own openGym session. */
 export async function aiConsentRoute(req, res, uid, { store, enabled }) {
   const show = () => ({ enabled: !!enabled, ...store.view(uid) });
   if (req.method === 'GET') return sendJson(res, 200, show());
@@ -233,9 +279,12 @@ export async function aiConsentRoute(req, res, uid, { store, enabled }) {
     if (store.withdraw(uid) !== 'ok') return sendJson(res, 500, { ...UNSAVED, ...show() });
     return sendJson(res, 200, show());
   }
-  if (body?.action === 'agree' && enabled) {
-    const second = body.backup_key === undefined || body.backup_key === null ? null : String(body.backup_key);
-    const out = store.agree(uid, typeof body.backend_key === 'string' ? body.backend_key : '', second);
+  if ((body?.action === 'agree' || body?.action === 'reject') && enabled) {
+    const named = v => (v === undefined || v === null ? null : String(v));
+    const second = named(body.backup_key);
+    const out = body.action === 'reject'
+      ? store.reject(uid, named(body.backend_key), second)
+      : store.agree(uid, typeof body.backend_key === 'string' ? body.backend_key : '', second);
     if (out === 'changed') return sendJson(res, 409, { error: 'Home Assistant now uses another AI; read the new one first', ...show() });
     if (out !== 'ok') return sendJson(res, 500, { ...UNSAVED, ...show() });
     return sendJson(res, 200, show());

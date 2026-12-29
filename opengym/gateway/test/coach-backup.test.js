@@ -120,7 +120,7 @@ test('"Test the Coach" also reaches the backup, with nobody\'s agreement', async
 test('the record: the sheet names both; agreeing covers what was shown, and only that', () => {
   const c = createAiConsent({ stateDir: tmpDir('gw-backup-'), now: () => Date.parse('2026-12-01T10:00:00Z') });
   c.report(REPORT);
-  assert.deepEqual(c.view('uidA').backup, { key: SPARE_KEY, label: 'Spare (OpenAI)', consented: false });
+  assert.deepEqual(c.view('uidA').backup, { key: SPARE_KEY, label: 'Spare (OpenAI)', consented: false, rejected: false });
   assert.equal(c.agree('uidA', FIRST_KEY, 'ai_task.other|x'), 'changed', 'not the backup the person was shown');
   assert.equal(c.agree('uidA', FIRST_KEY), 'ok');
   assert.deepEqual([c.allows('uidA', null), c.allowsBackup('uidA', null)], [true, false], 'a page that showed no backup agreed to none');
