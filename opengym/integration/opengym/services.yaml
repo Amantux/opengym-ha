@@ -68,3 +68,49 @@ get_summary:
       selector:
         config_entry:
           integration: opengym
+
+set_inventory:
+  fields:
+    locations:
+      required: true
+      example:
+        - name: Home
+          zone: zone.home
+      selector:
+        object:
+    equipment:
+      required: true
+      example:
+        - location_id: 0f8c2a1d4b6e4f7a9c3d5e7f9a1b3c5d
+          name: Bench
+          kind: freeweight
+          load_scheme: plate_loaded
+          unit: kg
+      selector:
+        object:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: opengym
+
+list_exercises:
+  fields:
+    location:
+      example: Home
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: opengym
+
+set_location:
+  fields:
+    location:
+      example: Home
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: opengym

@@ -36,9 +36,16 @@ def empty_calendar_by_default(aioclient_mock):
     still wins: this only answers what would otherwise be "No mock registered".
     Sessions bind ``match_request`` when they are created, after this fixture.
     """
-    from pytest_homeassistant_custom_component.test_util.aiohttp import (
-        AiohttpClientMockResponse,
-    )
+    try:
+        from pytest_homeassistant_custom_component.test_util.aiohttp import (
+            AiohttpClientMockResponse,
+        )
+    except ModuleNotFoundError:
+        # A bare run at the repo root (see conftest.py there): the harness test
+        # modules are skipped, and a pure test issues no request, so there is
+        # nothing for this default to answer.
+        yield
+        return
 
     original = aioclient_mock.match_request
 

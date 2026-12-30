@@ -27,6 +27,7 @@ from .const import (
     EVENT_WORKOUT_COMPLETED,
     PATH_BODYWEIGHT,
     PATH_CALENDAR,
+    PATH_EXERCISES,
     PATH_GYM,
     PATH_GYMS,
     PATH_LLM_POLL,
@@ -109,6 +110,15 @@ class OpenGymClient:
         if not isinstance(data.get("gyms"), list):
             raise OpenGymConnectionError("openGym sent an unexpected list of gyms")
         return data
+
+    async def async_get_exercises(self) -> Any:
+        """The exercise catalogue, asked for on demand and never polled (contract §7).
+
+        Returned unvalidated on purpose: ``inventory.normalize_exercises`` owns the
+        catalogue's shape, so a 200 that is not one is reported as a malformed
+        catalogue rather than as an absent one.
+        """
+        return (await self._request("GET", PATH_EXERCISES)).get("exercises")
 
     async def async_set_gym(self, profile_id: str, gym_id: str) -> dict[str, Any]:
         path = PATH_GYM.format(profile_id=quote(profile_id, safe=""))

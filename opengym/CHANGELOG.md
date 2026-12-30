@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Home Assistant now holds the model of where you train and what is there — your locations and their equipment — together with the rule that decides which exercises a location actually offers. The location sensor and the exercise list that use it come with the same release.
+- Under the integration's **Configure → Locations & equipment** you can now name your locations, say which zone locates each one, and list the equipment there with what it loads and the capability tags it carries. Nothing is saved until you choose **Save and close**, so a half-filled list never reaches Home Assistant, and a location cannot be removed while equipment would be left behind. The new action `opengym.set_inventory` does the same from an automation: it stores the whole list you send and answers with what it stored, ids included.
+- The new action `opengym.list_exercises` answers with the exercises you can do at one of your locations: openGym's whole catalogue, or only the ones the equipment you listed there can do. It asks openGym for its catalogue on every call, and it fails saying the catalogue is not available yet instead of answering with an empty list — openGym's current release does not serve one.
+- A new **Current location** select records where you are training now; `opengym.set_location` does the same from an automation. A new **Equipment at current location** sensor counts the equipment you listed there, and both follow the choice. It is kept across restarts, and choosing **No location** (or leaving the action's location empty) clears it.
+- New event `opengym_location_entered` when you arrive at one of your locations: the integration watches the zone each location names and fires once per visit — however many people or devices arrive — for your automations, like the garage door or the kettle. Leaving and coming back fires again. It never changes your current location and never starts a workout.
+
 ## 0.7.4
 
 - The question whether the Coach may use Home Assistant's AI is now a banner under the Coach's name, with **Accept**, **Reject** and **Details**, instead of a sheet and a button that covered the title. Your answer is kept on every device. After **Reject** the banner says the Coach is off and lets you accept later. If you already agreed, nothing is asked again. To change your answer, open the Coach chat's **⋯** menu and tap **Home Assistant AI**.

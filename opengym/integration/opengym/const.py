@@ -25,6 +25,13 @@ CONF_COACH_BACKUP = "coach_backup"
 CONF_SHARED_PROFILES = "shared_profiles"
 CONF_SHARED_DEVICES = "shared_devices"
 CONF_SHARED_PINS = "shared_pins"
+# Entry options for the inventory model (inventory.py, docs/contract.md §9): the
+# location rows, the equipment rows, and the one current location — kept in the
+# options alone, written through set_location (location.py).
+CONF_LOCATIONS = "locations"
+CONF_EQUIPMENT = "equipment"
+CONF_CURRENT_LOCATION = "current_location"
+
 
 # The add-on's gateway port: ingress port and the integration's direct port.
 DEFAULT_PORT = 8099
@@ -43,14 +50,21 @@ PATH_LLM_POLL = "/ha/v1/llm/poll"
 PATH_LLM_RESULT = "/ha/v1/llm/result"
 PATH_CALENDAR = "/ha/v1/calendar"
 PATH_TRAINING = "/ha/v1/training"
+# The exercise catalogue: fetched on demand rather than polled, and failing loudly
+# while the pinned api serves no such route (docs/contract.md §7).
+PATH_EXERCISES = "/ha/v1/exercises"
 
 EVENT_WORKOUT_COMPLETED = "opengym_workout_completed"
 EVENT_PERSONAL_RECORD = "opengym_personal_record"
+EVENT_LOCATION_ENTERED = "opengym_location_entered"
 
 SERVICE_LOG_BODY_WEIGHT = "log_body_weight"
 SERVICE_GET_SUMMARY = "get_summary"
 SERVICE_GET_GYMS = "get_gyms"
 SERVICE_SET_GYM = "set_gym"
+SERVICE_SET_INVENTORY = "set_inventory"
+SERVICE_LIST_EXERCISES = "list_exercises"
+SERVICE_SET_LOCATION = "set_location"
 
 ATTR_PROFILE = "profile"
 ATTR_WEIGHT = "weight"
@@ -58,6 +72,7 @@ ATTR_UNIT = "unit"
 ATTR_DATE = "date"
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 ATTR_GYM = "gym"
+ATTR_LOCATION = "location"
 
 UNIT_KG = "kg"
 UNIT_LB = "lb"

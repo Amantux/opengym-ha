@@ -734,6 +734,24 @@ integration's calendar entity. Read from disk like the summary (no pull recorded
   state file does not parse or upstream's calendar rules cannot be loaded (logged once; the rest
   of the add-on runs).
 
+### Exercise catalogue (`GET /ha/v1/exercises` — deferred)
+
+**No such route ships yet.** The pinned openGym 1.4.7 api serves no library route: a live probe
+found `/api/exercises`, `/api/catalogue` and `/api/library` all `404`; `/api/shared` is the
+community shared-items library and `/api/data` is per-user history. The exercise catalogue is
+compiled from `frontend/src/lib/exercises-data.js` (imported statically as `EXDB`, no runtime
+fetch) into the web image's frontend bundle, and it carries none of the required-capability tags
+this route's contract needs. So the gateway adds no route, this repository adds no second
+catalogue store, and upstream is not patched.
+
+`opengym.list_exercises` (§9) is built against the route anyway: that code starts working with no
+integration change once the route exists. Until then the gateway answers `404` and the service
+fails loudly, naming the deferral — never an empty success.
+
+**Rebuild condition:** the library repo ships the schema (exercises with ids, names and the
+required-capability tags availability matches on) and the pinned images bump. The Upstream sync
+workflow (§11) bumps them automatically when a release passes CI.
+
 ## 8. Discovery
 
 With `SUPERVISOR_TOKEN` set, the entrypoint waits up to 60 s for the gateway's `/healthz`, copies
@@ -860,6 +878,99 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
 - Event `opengym_personal_record` `{profile_id, profile_name, date, routine_name, records}`
   fires right after `opengym_workout_completed`, for the same workout, when its
   `last_workout.records` holds at least one object (non-objects are dropped).
+- Event `opengym_location_entered` `{location_id, location_name, zone, entity_id}` fires for the
+  owner's automations when a location is entered: the integration listens for `zone.enter` /
+  `zone.leave` carrying the zone entity's id and matches them against the locations' optional
+  `zone`. Per location the watch is edge-triggered — armed while outside or unknown, the first
+  `zone.enter` while armed fires the event and disarms (so repeated enters for one entry, from
+  however many trackers, stay one event), and `zone.leave` re-arms so the next entry fires again.
+  Bindings are read from the entry's options on every event and the watch goes with the entry:
+  an inventory write takes effect without a reload, and unloading the entry stops the watch. The
+  watch only fires — it never sets the current location and never starts a session.
+- **Inventory model** (`inventory.py`, pure: no Home Assistant import, so the rule is
+  unit-testable and lives in one place). Entry options hold `locations` and `equipment`, lists of
+  dicts. A location is `{id, name, zone, radius}`: `id` is an opaque string, `uuid4().hex` when a
+  row is first written and never derived from the name, so a removed location's history stays
+  keyed to the id it had; `name` is required and unique (the select maps name to id, and the
+  reserved `No location` is that select's sentinel, so it is refused in any case); `zone` is an
+  optional entity id whose zone supplies the centre — no coordinates are stored; `radius` is an
+  optional positive number kept per spec rev 7 and read by nothing in this release. Names
+  (locations, equipment, exercises) are stripped of surrounding whitespace.
+  `normalize_locations` refuses a duplicate name, a duplicate id, the reserved name, a blank or
+  non-string zone, and a radius that is not a number greater than zero.
+- **Equipment rows** are
+  `{id, location_id, name, kind, load_scheme, unit, increment, muscle_groups, capabilities}`.
+  `location_id` must name a location of the same write (the error names the row and the unknown
+  id); `name` is required and unique within its location (the error names the location and the
+  name — the same name at another location is fine); `kind` is
+  `machine|cable|freeweight|bodyweight|cardio`, `load_scheme` is
+  `selectorized|plate_loaded|freeweight|bodyweight`, `unit` is `kg|lb`; `increment` is an
+  optional number >= 0; `muscle_groups` and `capabilities` are lists of strings, empty by
+  default. `capabilities` are the tags availability matches on. `normalize_equipment(rows,
+  locations)` returns every model key with every field present (absent optionals as `null`),
+  stripping and lower-casing `capabilities`: the single normalization point for the equipment
+  side, so matching is exact.
+- **Catalogue binding** (`normalize_exercises`): `{id, name, requirements}` — `id` and `name`
+  required, `requirements` an optional list of tag strings. Absent or `[]` means "no
+  requirements", which lists the exercise everywhere; anything else there (a string, a `null`, a
+  list holding a non-string) raises, so a malformed catalogue fails loudly and never fail-opens.
+  Unknown keys pass through unchanged (the catalogue carries sets, media, …), and requirement
+  tags are stripped and lower-cased here: the single normalization point for the exercise side.
+- **Subset rule** `available(exercises, location_id, equipment)`: `location_id` `None` (no
+  location chosen) returns the whole catalogue in library order; otherwise `equipment` maps each
+  location id to that location's normalized rows — an empty list for a location with no
+  equipment, and an id that is not a key raises — and an exercise is listed only when every one
+  of its requirement tags is carried by the union of that location's equipment capabilities. An
+  exercise without requirements is listed everywhere. Refusals are `InventoryError(ValueError)`
+  and their messages are shown to the user verbatim (options flow, services).
+- **Setup screen** — the options flow's "Locations & equipment" section (`OpenGymOptionsFlow`, entry
+  `inventory`): steps `inventory` (menu), `inventory_add_location` (`name`, optional `zone` through
+  an `EntitySelector` limited to `domain: zone`, optional `radius`), `inventory_add_equipment`
+  (`location_id`, `name`, `kind`, `load_scheme`, `unit`, optional `increment`, and `muscle_groups`
+  and `capabilities` as comma-separated lists) and `inventory_remove` (locations and equipment by
+  id). Rows live in the flow's state; `inventory_done` is the section's only write, and it writes
+  `{**entry.options, locations, equipment}` once `normalize_locations` and then
+  `normalize_equipment` accept both lists. So a refused row or an abandoned section leaves
+  `entry.options` untouched, and the menu offers "add equipment" and "remove" only when there is
+  something to pick. An `InventoryError` re-shows the form it came from with the model's message
+  verbatim (`inventory_invalid`, whose message is the placeholder); one raised at the save re-shows
+  the section with it, in the menu's description since a menu cannot carry errors. Removing a
+  location is refused — the error naming the locations — while any equipment would be left behind.
+- `opengym.set_inventory` (`SupportsResponse.OPTIONAL`): `locations` and `equipment`, both required,
+  each the **whole** list to store — a full replace, so a caller reads first (the response is
+  `{locations, equipment}`, ids minted for rows without one) and sends everything back with its
+  change. Both lists are normalized before any write; an `InventoryError` becomes a
+  `ServiceValidationError` carrying its message verbatim; otherwise the one `async_update_entry`
+  keeps every other options key.
+- `opengym.list_exercises` (`SupportsResponse.OPTIONAL`): `location` optional — an id, or an exact
+  name in any case (id first; names are unique and the refusal names the location and lists the
+  known ones); absent = the whole catalogue. Asks `GET /ha/v1/exercises` on every call and never
+  polls it (§7), normalizes the answer with `normalize_exercises`, filters it with `available`
+  against that location's equipment (and only that location's) read from `entry.options` at call
+  time, and answers `{exercises, location: <name or null>, count}`. A `404` (the pinned api: no
+  route) or any other failed fetch raises a `ServiceValidationError` saying the add-on serves no
+  catalogue yet and that the route is deferred (§7); a malformed catalogue raises the same way
+  with a warning log. Never an empty success: "no exercises at this location" and "no catalogue
+  known" stay distinct.
+- `opengym.set_location` (`SupportsResponse.OPTIONAL`): `location` optional — an id, or an exact
+  name in any case (id first; the same `resolve_location` as `list_exercises`). Absent, blank,
+  null or the reserved `No location` (any case) **clears** the choice, and nothing else clears
+  it. Anything else resolves against the entry's own stored locations, and an unknown one raises
+  a `ServiceValidationError` (`unknown_location`: `No location matches "{location}". Your
+  locations are: {candidates}.`) having written nothing. The write itself is
+  `location.async_set` — the one writer (§11) — so the select and the equipment count follow at
+  once, with no reload. The response is `{location: <name or null>, location_id: <id or null>}`.
+- Select `Current location` (`select`, unique id `{entry_id}-location`): the inventory's location
+  names in inventory order with the reserved `No location` sentinel last; the state is the stored
+  location's name, or the sentinel when none is chosen. Selecting a name maps it to its id and
+  selecting the sentinel clears, both through `location.async_set`; an option that is not in the
+  list raises `HomeAssistantError`. No restore state: the options are the one home, so a restore
+  copy could only disagree with them.
+- Sensor `Equipment at current location` (`sensor`, unique id `{entry_id}-equipment_count`): the
+  number of equipment rows whose `location_id` is the stored current location — `0` when no
+  location is chosen. Attribute `location` is the stored location's name, `null` with none. Both
+  entities read the options directly and stay available through a gateway outage: the value is
+  Home Assistant's, not the add-on's.
 
 ## 10. Versions
 
@@ -910,3 +1021,29 @@ new copy.
 - **Uploads:** streamed (§6 step 6) rather than capping openGym's own limits. A cap would have
   applied to direct access too (it is the api's own setting). `ingress_stream` streams only
   `POST`, hence the method tunnel; it is ingress-only and limited to the one media route.
+- **Current location:** `entry.options[current_location]` is the one home of the location someone
+  is training at now, durable across restarts. `location.async_set` is its single writer — the
+  `opengym.set_location` action and the location select both go through it — and
+  `location.async_load` reads it, treating a removed location's dangling id as no location with a
+  warning, never an error. The value is ready for the library's session schema, which will carry
+  `location_id` (upstream work; recorded under **Inventory and the library** below). One current
+  location per config entry is intended: a single-gym household trains at one place at a time,
+  and multi-user permissions are out of scope. A location's `radius` stays stored but unconsumed:
+  indoor positioning is out of scope.
+- **Inventory and the library:** the binding this integration builds waits on the openGym
+  library's schema, and the schema is the library repo's work — the `[library]` acceptance
+  criteria belong there, not here — with the pinned images bumping through the Upstream sync
+  workflow when it ships. The schema: workout sessions carry a nullable `location_id` (a session
+  written before the change reads back with `location_id` null, and no stored row is rewritten);
+  sets carry `equipment_id`; progression (last weight, last reps, best set) is keyed by
+  `(exercise, equipment, location)`, so a set recorded on equipment A leaves equipment B's values
+  unchanged; exercises carry many-to-many required-capability tags. The day the gateway serves
+  the catalogue (`GET /ha/v1/exercises`, §7), `opengym.list_exercises` filters it with zero
+  integration change, and the stored current location can be handed to the library as sessions
+  are logged — that handoff is pending the session schema. `opengym.set_inventory` is a full
+  replace: callers read first (the response carries the stored rows, ids included) and send
+  everything back with their change; there is no partial-update mode. Locations and equipment are
+  HA-side availability inputs and stay independent of the app's per-profile gyms
+  (`opengym.get_gyms` / `set_gym`, §7): the gyms decide what openGym's own Coach and equipment
+  filter see, the inventory decides what `opengym.list_exercises` lists. The two converge when
+  the library merges them; until then the divergence is real and recorded here, not hidden.
