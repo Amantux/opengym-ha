@@ -47,7 +47,8 @@
         "menu_options": {
           "coach_context": "Home Assistant readings for the AI Coach",
           "coach_backup": "Backup AI for the Coach",
-          "shared_devices": "Shared voice devices"
+          "shared_devices": "Shared voice devices",
+          "inventory": "Locations & equipment"
         }
       },
       "coach_context": {
@@ -105,6 +106,47 @@
           "pin": "New PIN (4 to 8 digits; leave blank to keep the current one)",
           "clear_pin": "Remove this profile's PIN"
         }
+      },
+      "inventory": {
+        "title": "Locations & equipment",
+        "description": "Where you train and what is there. openGym uses this to work out which exercises a location can offer.\n\nLocations: {locations}\nEquipment: {equipment}\n\n{message}",
+        "menu_options": {
+          "inventory_add_location": "Add a location",
+          "inventory_add_equipment": "Add equipment",
+          "inventory_remove": "Remove a location or equipment",
+          "inventory_done": "Save and close"
+        }
+      },
+      "inventory_add_location": {
+        "title": "Add a location",
+        "description": "A place you train at. The zone says where it is: openGym reads the zone's centre from it, so no coordinates are stored here. The radius is kept for later; nothing reads it yet.",
+        "data": {
+          "name": "Name",
+          "zone": "Zone",
+          "radius": "Radius"
+        }
+      },
+      "inventory_add_equipment": {
+        "title": "Add equipment",
+        "description": "One thing a location has, what it loads and how far it steps. Muscle groups and capability tags are comma-separated lists. An exercise is listed at a location when every tag it needs is carried by that location's equipment.",
+        "data": {
+          "location_id": "Location",
+          "name": "Name",
+          "kind": "Kind",
+          "load_scheme": "Load scheme",
+          "unit": "Unit",
+          "increment": "Step between settings",
+          "muscle_groups": "Muscle groups (comma-separated)",
+          "capabilities": "Capability tags (comma-separated)"
+        }
+      },
+      "inventory_remove": {
+        "title": "Remove a location or equipment",
+        "description": "Removing equipment only takes it off this list. A location can only go once nothing is left there.",
+        "data": {
+          "remove_locations": "Locations to remove",
+          "remove_equipment": "Equipment to remove"
+        }
       }
     },
     "abort": {
@@ -120,7 +162,9 @@
       "bind_incomplete": "Pick both a voice device and the person it acts for (or neither, to only untie devices).",
       "pick_profile": "Pick one of the profiles that can be named on a shared device.",
       "pin_and_clear": "Either enter a new PIN or remove the PIN, not both.",
-      "invalid_pin": "A PIN is 4 to 8 digits (0-9)."
+      "invalid_pin": "A PIN is 4 to 8 digits (0-9).",
+      "inventory_invalid": "{message}",
+      "location_holds_equipment": "Equipment is still at {holding}. Remove that equipment first, or move it to another location."
     }
   },
   "entity": {
@@ -144,11 +188,19 @@
       },
       "today_routine": {
         "name": "Today's routine"
+      },
+      "equipment_count": {
+        "name": "Equipment at current location"
       }
     },
     "binary_sensor": {
       "training": {
         "name": "Workout in progress"
+      }
+    },
+    "select": {
+      "location": {
+        "name": "Current location"
       }
     }
   },
@@ -197,6 +249,15 @@
     },
     "gym_conflict": {
       "message": "openGym could not switch the gym for \"{profile}\": the profile changed while saving. Try again."
+    },
+    "unknown_location": {
+      "message": "No location matches \"{location}\". Your locations are: {candidates}."
+    },
+    "exercises_unavailable": {
+      "message": "The openGym add-on serves no exercise catalogue yet: GET /ha/v1/exercises is deferred until the pinned api ships the library schema and the add-on's images bump (docs/contract.md, section 7). Until then no exercise can be listed."
+    },
+    "catalogue_malformed": {
+      "message": "The exercise catalogue from openGym is malformed, so nothing was listed: {reason}"
     }
   },
   "services": {
@@ -265,6 +326,52 @@
         "profile": {
           "name": "Profile",
           "description": "The profile's id or exact name. May be left empty when there is only one profile."
+        },
+        "config_entry_id": {
+          "name": "openGym instance",
+          "description": "Only needed when more than one openGym is set up."
+        }
+      }
+    },
+    "set_inventory": {
+      "name": "Set inventory",
+      "description": "Stores your locations and their equipment, replacing the whole list. Read it first (the response holds the stored rows, ids included), change what you need, and send all of it back: a call that leaves a row out removes it.",
+      "fields": {
+        "locations": {
+          "name": "Locations",
+          "description": "Every location to keep, each with a name and optionally an id, a zone entity and a radius. Ids are minted for rows without one and must be sent back unchanged."
+        },
+        "equipment": {
+          "name": "Equipment",
+          "description": "Every piece of equipment to keep, each with a location id, a name, a kind, a load scheme and a unit, and optionally an id, a step size, muscle groups and capability tags."
+        },
+        "config_entry_id": {
+          "name": "openGym instance",
+          "description": "Only needed when more than one openGym is set up."
+        }
+      }
+    },
+    "list_exercises": {
+      "name": "List exercises",
+      "description": "Lists the exercises you can do at a location: openGym's whole catalogue, or only the ones the equipment you listed there can do. It asks openGym for the catalogue on every call, and fails until the add-on serves one (docs/contract.md, section 7).",
+      "fields": {
+        "location": {
+          "name": "Location",
+          "description": "A location's id or its exact name (not case-sensitive). Leave empty for the whole catalogue."
+        },
+        "config_entry_id": {
+          "name": "openGym instance",
+          "description": "Only needed when more than one openGym is set up."
+        }
+      }
+    },
+    "set_location": {
+      "name": "Set current location",
+      "description": "Records where you are training now. The current location select and the equipment count follow it, and the choice is kept across restarts.",
+      "fields": {
+        "location": {
+          "name": "Location",
+          "description": "A location's id or its exact name (not case-sensitive). Leave empty, or use 'No location', to clear the choice."
         },
         "config_entry_id": {
           "name": "openGym instance",

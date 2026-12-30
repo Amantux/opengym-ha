@@ -14,8 +14,9 @@ from .coordinator import OpenGymClient, OpenGymConfigEntry, OpenGymCoordinator
 from .coach_llm import async_serve_coach
 from .services import async_setup_services
 from .training import async_watch_training
+from .zone_watch import async_setup_zone_watch
 
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.CALENDAR, Platform.SENSOR]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.CALENDAR, Platform.SELECT, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
@@ -38,6 +39,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenGymConfigEntry) -> b
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_setup_assist(hass, entry)
+    # The owner's automations hear zone entries: the watcher only fires
+    # opengym_location_entered and writes nothing (zone_watch.py). It goes
+    # with the entry: unload runs the teardown.
+    entry.async_on_unload(async_setup_zone_watch(hass, entry))
     # "Workout in progress" within seconds; the summary stays the fallback.
     entry.async_create_background_task(
         hass, async_watch_training(hass, entry, client), "opengym_training"

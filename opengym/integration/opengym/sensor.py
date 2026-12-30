@@ -19,9 +19,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
 from homeassistant.util import dt as dt_util
 
-from .const import UNIT_LB
+from .const import ATTR_LOCATION, CONF_EQUIPMENT, UNIT_LB
 from .coordinator import OpenGymConfigEntry, OpenGymCoordinator
 from .entity import OpenGymProfileEntity
+from .location import OpenGymLocationEntity
 
 # A state, not a label: routine names are free text, so this sensor cannot be
 # an ENUM with translated states. Automations can use the rest_day attribute.
@@ -130,6 +131,9 @@ async def async_setup_entry(
 
     _add_new_profiles()
     entry.async_on_unload(coordinator.async_add_listener(_add_new_profiles))
+    # One entry-scoped sensor, outside the per-profile loop: it counts what the
+    # one stored current location holds.
+    async_add_entities([OpenGymEquipmentCountSensor(entry)])
 
 
 class OpenGymSensor(OpenGymProfileEntity, SensorEntity):
@@ -159,3 +163,26 @@ class OpenGymSensor(OpenGymProfileEntity, SensorEntity):
         if self.entity_description.attrs_fn is None:
             return None
         return self.entity_description.attrs_fn(self.profile)
+
+
+class OpenGymEquipmentCountSensor(OpenGymLocationEntity, SensorEntity):
+    """How many pieces of equipment are at the stored current location."""
+
+    def __init__(self, entry: OpenGymConfigEntry) -> None:
+        super().__init__(entry, "equipment_count")
+
+    @property
+    def native_value(self) -> int:
+        row = self.current_location
+        if row is None:
+            return 0
+        return sum(
+            1
+            for item in self._entry.options.get(CONF_EQUIPMENT) or ()
+            if isinstance(item, dict) and item.get("location_id") == row["id"]
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        row = self.current_location
+        return {ATTR_LOCATION: row["name"] if row is not None else None}

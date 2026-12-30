@@ -42,12 +42,15 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 
+from . import inventory
 from .const import (
     ADDON_UNIQUE_ID,
     CONF_ADDON_SLUG,
     CONF_COACH_BACKUP,
     CONF_COACH_CONTEXT,
+    CONF_EQUIPMENT,
     CONF_HOST,
+    CONF_LOCATIONS,
     CONF_PORT,
     CONF_SHARED_DEVICES,
     CONF_SHARED_PINS,
@@ -316,6 +319,22 @@ CONF_PIN = "pin"
 CONF_CLEAR_PIN = "clear_pin"
 PIN_PATTERN = re.compile(r"[0-9]{4,8}")
 
+# The "Locations & equipment" section's form fields. The equipment form's names
+# are the row's own keys (inventory.py), so a submitted row is stored as it came,
+# with the two comma-separated tag fields turned into lists first.
+CONF_LOCATION_ID = "location_id"
+CONF_NAME = "name"
+CONF_ZONE = "zone"
+CONF_RADIUS = "radius"
+CONF_KIND = "kind"
+CONF_LOAD_SCHEME = "load_scheme"
+CONF_UNIT = "unit"
+CONF_INCREMENT = "increment"
+CONF_MUSCLE_GROUPS = "muscle_groups"
+CONF_CAPABILITIES = "capabilities"
+CONF_REMOVE_LOCATIONS = "remove_locations"
+CONF_REMOVE_EQUIPMENT = "remove_equipment"
+
 
 class OpenGymOptionsFlow(OptionsFlow):
     """A menu of the integration's settings; each entry is its own step."""
@@ -325,13 +344,21 @@ class OpenGymOptionsFlow(OptionsFlow):
         # Coach entry (id -> name), and the one being edited.
         self._profiles: dict[str, str] = {}
         self._profile_id: str | None = None
+        # The section's working copy of the inventory options, loaded at its
+        # first step (None until then), and the model's last refusal.
+        self._locations: list[dict[str, Any]] | None = None
+        self._equipment: list[dict[str, Any]] | None = None
+        self._inventory_message = ""
 
     def _entry(self) -> ConfigEntry | None:
         # Not self.config_entry: Home Assistant 2024.11 has no such property.
         return self.hass.config_entries.async_get_entry(self.handler)
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["coach_context", "coach_backup", "shared_devices"])
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=["coach_context", "coach_backup", "shared_devices", "inventory"],
+        )
 
     async def async_step_coach_backup(
         self, user_input: dict[str, Any] | None = None
@@ -607,9 +634,278 @@ class OpenGymOptionsFlow(OptionsFlow):
             description_placeholders={"pins": ", ".join(with_pin) or "-"},
         )
 
+    # ------------------------------------------------------------------
+    # Locations & equipment (inventory.py, docs/contract.md §9). The section
+    # edits a working copy in the flow's state and writes both lists once, when
+    # the owner is done, so an abandoned or refused section leaves the entry's
+    # options exactly as they were.
+    # ------------------------------------------------------------------
+    def _inventory(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+        """The section's working copy of the two options, read at its first step."""
+        entry = self._entry()
+        if entry is None:
+            return None
+        if self._locations is None or self._equipment is None:
+            self._locations = _rows(entry.options.get(CONF_LOCATIONS))
+            self._equipment = _rows(entry.options.get(CONF_EQUIPMENT))
+        return self._locations, self._equipment
+
+    @staticmethod
+    def _normalized(
+        locations: Any, equipment: Any
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Both lists as the model wants them, or an InventoryError and no change.
+
+        Equipment is normalized against the locations it is stored with, so the
+        two are always accepted together — never one without the other.
+        """
+        accepted = inventory.normalize_locations(locations)
+        return accepted, inventory.normalize_equipment(equipment, accepted)
+
+    async def async_step_inventory(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The section's menu: add a location or equipment, remove, or save."""
+        if (found := self._inventory()) is None:
+            return self.async_abort(reason="not_loaded")
+        locations, equipment = found
+        options = ["inventory_add_location"]
+        if locations:
+            options.append("inventory_add_equipment")
+        if locations or equipment:
+            options.append("inventory_remove")
+        options.append("inventory_done")
+        # A refused save shows up here: a menu cannot carry errors, so the model's
+        # words (shown verbatim) go in its description, and are shown once.
+        message, self._inventory_message = self._inventory_message, ""
+        return self.async_show_menu(
+            step_id="inventory",
+            menu_options=options,
+            description_placeholders={
+                "locations": ", ".join(row["name"] for row in locations) or "-",
+                "equipment": _equipment_list(locations, equipment),
+                "message": message,
+            },
+        )
+
+    async def async_step_inventory_add_location(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """One location: its name, the zone that locates it, its radius."""
+        if (found := self._inventory()) is None:
+            return self.async_abort(reason="not_loaded")
+        locations, equipment = found
+        errors: dict[str, str] = {}
+        message = ""
+        if user_input is not None:
+            try:
+                self._locations, self._equipment = self._normalized(
+                    [*locations, user_input], equipment
+                )
+            except inventory.InventoryError as err:
+                errors["base"] = "inventory_invalid"
+                message = str(err)
+            else:
+                return await self.async_step_inventory()
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_NAME): TextSelector(),
+                vol.Optional(CONF_ZONE): EntitySelector(EntitySelectorConfig(domain="zone")),
+                vol.Optional(CONF_RADIUS): NumberSelector(
+                    NumberSelectorConfig(min=0, mode=NumberSelectorMode.BOX)
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="inventory_add_location",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"message": message},
+        )
+
+    async def async_step_inventory_add_equipment(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """One piece of equipment at a location, and what it loads and offers."""
+        if (found := self._inventory()) is None:
+            return self.async_abort(reason="not_loaded")
+        locations, equipment = found
+        if not locations:
+            # Nothing to attach equipment to; the menu offers no such step then.
+            return await self.async_step_inventory()
+        errors: dict[str, str] = {}
+        message = ""
+        if user_input is not None:
+            row = {
+                **user_input,
+                CONF_MUSCLE_GROUPS: _tags(user_input.get(CONF_MUSCLE_GROUPS)),
+                CONF_CAPABILITIES: _tags(user_input.get(CONF_CAPABILITIES)),
+            }
+            try:
+                self._locations, self._equipment = self._normalized(
+                    locations, [*equipment, row]
+                )
+            except inventory.InventoryError as err:
+                errors["base"] = "inventory_invalid"
+                message = str(err)
+            else:
+                return await self.async_step_inventory()
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_LOCATION_ID): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(value=location["id"], label=location["name"])
+                            for location in locations
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(CONF_NAME): TextSelector(),
+                vol.Required(CONF_KIND): SelectSelector(
+                    SelectSelectorConfig(
+                        options=sorted(inventory.EQUIPMENT_KINDS),
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(CONF_LOAD_SCHEME): SelectSelector(
+                    SelectSelectorConfig(
+                        options=sorted(inventory.LOAD_SCHEMES),
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(CONF_UNIT): SelectSelector(
+                    SelectSelectorConfig(
+                        options=sorted(inventory.UNITS), mode=SelectSelectorMode.DROPDOWN
+                    )
+                ),
+                vol.Optional(CONF_INCREMENT): NumberSelector(
+                    NumberSelectorConfig(min=0, mode=NumberSelectorMode.BOX)
+                ),
+                vol.Optional(CONF_MUSCLE_GROUPS): TextSelector(),
+                vol.Optional(CONF_CAPABILITIES): TextSelector(),
+            }
+        )
+        return self.async_show_form(
+            step_id="inventory_add_equipment",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"message": message},
+        )
+
+    async def async_step_inventory_remove(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Take equipment or a location out; a location only once it is empty."""
+        if (found := self._inventory()) is None:
+            return self.async_abort(reason="not_loaded")
+        locations, equipment = found
+        errors: dict[str, str] = {}
+        message = holding = ""
+        if user_input is not None:
+            gone_equipment = set(user_input.get(CONF_REMOVE_EQUIPMENT) or [])
+            gone_locations = set(user_input.get(CONF_REMOVE_LOCATIONS) or [])
+            kept_equipment = [item for item in equipment if item["id"] not in gone_equipment]
+            # Equipment left behind would point at a location that is gone, which
+            # the model refuses; refusing it here names the locations to empty.
+            holding_equipment = sorted(
+                location["name"]
+                for location in locations
+                if location["id"] in gone_locations
+                and any(item["location_id"] == location["id"] for item in kept_equipment)
+            )
+            if holding_equipment:
+                errors["base"] = "location_holds_equipment"
+                holding = ", ".join(holding_equipment)
+            else:
+                kept_locations = [
+                    location for location in locations if location["id"] not in gone_locations
+                ]
+                try:
+                    self._locations, self._equipment = self._normalized(
+                        kept_locations, kept_equipment
+                    )
+                except inventory.InventoryError as err:
+                    errors["base"] = "inventory_invalid"
+                    message = str(err)
+                else:
+                    return await self.async_step_inventory()
+        fields: dict[Any, Any] = {}
+        if locations:
+            fields[vol.Optional(CONF_REMOVE_LOCATIONS, default=[])] = SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(value=location["id"], label=location["name"])
+                        for location in locations
+                    ],
+                    multiple=True,
+                    mode=SelectSelectorMode.LIST,
+                )
+            )
+        if equipment:
+            names = {location["id"]: location["name"] for location in locations}
+            fields[vol.Optional(CONF_REMOVE_EQUIPMENT, default=[])] = SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(
+                            value=item["id"],
+                            label=f"{item['name']} ({names.get(item['location_id'], '?')})",
+                        )
+                        for item in equipment
+                    ],
+                    multiple=True,
+                    mode=SelectSelectorMode.LIST,
+                )
+            )
+        if not fields:
+            return await self.async_step_inventory()
+        return self.async_show_form(
+            step_id="inventory_remove",
+            data_schema=vol.Schema(fields),
+            errors=errors,
+            description_placeholders={"message": message, "holding": holding},
+        )
+
+    async def async_step_inventory_done(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Save both lists in one write — the section's only write."""
+        entry = self._entry()
+        if entry is None or (found := self._inventory()) is None:
+            return self.async_abort(reason="not_loaded")
+        try:
+            locations, equipment = self._normalized(*found)
+        except inventory.InventoryError as err:
+            self._inventory_message = str(err)
+            return await self.async_step_inventory()
+        return self.async_create_entry(
+            data={**entry.options, CONF_LOCATIONS: locations, CONF_EQUIPMENT: equipment}
+        )
+
 
 def _profile_options(names: Mapping[str, str]) -> list[SelectOptionDict]:
     return [
         SelectOptionDict(value=pid, label=name)
         for pid, name in sorted(names.items(), key=lambda item: item[1].casefold())
     ]
+
+
+def _rows(value: Any) -> list[dict[str, Any]]:
+    """One inventory option's stored rows, or none when the entry holds no list."""
+    return list(value) if isinstance(value, list) else []
+
+
+def _equipment_list(
+    locations: list[dict[str, Any]], equipment: list[dict[str, Any]]
+) -> str:
+    """The equipment rows as "name (location)": the section menu's one line."""
+    names = {row["id"]: row["name"] for row in locations}
+    listed = [f"{row['name']} ({names.get(row['location_id'], '?')})" for row in equipment]
+    return ", ".join(listed) or "-"
+
+
+def _tags(value: Any) -> list[str]:
+    """A form's comma-separated tags as the list of strings the model takes."""
+    if not isinstance(value, str):
+        return []
+    return [tag.strip() for tag in value.split(",") if tag.strip()]

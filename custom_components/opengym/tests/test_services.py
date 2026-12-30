@@ -1,4 +1,4 @@
-"""opengym.log_body_weight / opengym.get_summary through real service calls.
+"""opengym.log_body_weight / get_summary / set_inventory through real service calls.
 
 Only HTTP is mocked. The guards that matter most:
   * an ambiguous or unknown profile name writes NOTHING (a weigh-in on the
@@ -23,7 +23,14 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.opengym.const import CONF_HOST, CONF_PORT, CONF_TOKEN, DOMAIN
+from custom_components.opengym.const import (
+    CONF_EQUIPMENT,
+    CONF_HOST,
+    CONF_LOCATIONS,
+    CONF_PORT,
+    CONF_TOKEN,
+    DOMAIN,
+)
 from custom_components.opengym.tests.common import (
     ALEX,
     BASE,
@@ -66,7 +73,15 @@ async def test_documented_services_match_registered_services(hass, aioclient_moc
         documented = set(yaml.safe_load(fh))
     registered = set(hass.services.async_services().get(DOMAIN, {}))
 
-    assert documented == registered == {"log_body_weight", "get_summary", "get_gyms", "set_gym"}
+    assert documented == registered == {
+        "log_body_weight",
+        "get_summary",
+        "get_gyms",
+        "set_gym",
+        "set_inventory",
+        "list_exercises",
+        "set_location",
+    }
 
 
 def test_translations_mirror_strings_json():
@@ -349,3 +364,115 @@ async def test_get_summary_refuses_stale_data_during_an_outage(hass, aioclient_m
         )
 
     assert err.value.translation_key == "not_responding"
+
+
+# --- set_inventory ---------------------------------------------------------
+
+HOME = {"id": "home00000000001", "name": "Home", "zone": "zone.home", "radius": None}
+HOME_EQUIPMENT = {
+    "id": "bench0000000001",
+    "location_id": HOME["id"],
+    "name": "Bench",
+    "kind": "freeweight",
+    "load_scheme": "plate_loaded",
+    "unit": "kg",
+    "increment": None,
+    "muscle_groups": [],
+    "capabilities": [],
+}
+
+
+async def _set_inventory(hass, **data):
+    return await hass.services.async_call(
+        DOMAIN, "set_inventory", data, blocking=True, return_response=True
+    )
+
+
+async def test_set_inventory_stores_both_lists_and_returns_the_stored_rows(hass, aioclient_mock):
+    """Kills: storing the rows unnormalized, or returning something else than what was stored."""
+    entry = await setup_entry(hass, aioclient_mock)
+    hass.config_entries.async_update_entry(entry, options={"keep": "me"})
+
+    result = await _set_inventory(
+        hass,
+        locations=[{"id": HOME["id"], "name": " Home ", "zone": "zone.home"}],
+        equipment=[
+            {
+                "id": HOME_EQUIPMENT["id"],
+                "location_id": HOME["id"],
+                "name": "Bench",
+                "kind": "freeweight",
+                "load_scheme": "plate_loaded",
+                "unit": "kg",
+            }
+        ],
+    )
+
+    assert result == {CONF_LOCATIONS: [HOME], CONF_EQUIPMENT: [HOME_EQUIPMENT]}
+    assert entry.options == {
+        "keep": "me",
+        CONF_LOCATIONS: [HOME],
+        CONF_EQUIPMENT: [HOME_EQUIPMENT],
+    }
+
+
+async def test_set_inventory_mints_missing_ids_and_keeps_the_ones_sent_back(hass, aioclient_mock):
+    """Kills: deriving an id from the name, or minting a new one on every write."""
+    entry = await setup_entry(hass, aioclient_mock)
+
+    first = await _set_inventory(hass, locations=[{"name": "Garage"}], equipment=[])
+    [location] = first[CONF_LOCATIONS]
+    assert len(location["id"]) == 32
+
+    second = await _set_inventory(
+        hass,
+        locations=first[CONF_LOCATIONS],
+        equipment=[
+            {
+                "location_id": location["id"],
+                "name": "Rack",
+                "kind": "freeweight",
+                "load_scheme": "freeweight",
+                "unit": "kg",
+            }
+        ],
+    )
+
+    assert second[CONF_LOCATIONS] == first[CONF_LOCATIONS]
+    assert second[CONF_EQUIPMENT][0]["location_id"] == location["id"]
+    assert entry.options[CONF_LOCATIONS] == first[CONF_LOCATIONS]
+
+
+@pytest.mark.parametrize(
+    ("equipment", "message"),
+    [
+        (
+            [{**HOME_EQUIPMENT, "location_id": "gone"}],
+            "equipment 'Bench' refers to an unknown location 'gone'",
+        ),
+        (
+            [HOME_EQUIPMENT, {**HOME_EQUIPMENT, "id": "bench2"}],
+            "location 'Home' already has equipment named 'Bench'; "
+            "names must be unique within one location",
+        ),
+        (
+            [{**HOME_EQUIPMENT, "kind": "treadmill"}],
+            "equipment 'Bench' kind must be one of bodyweight, cable, cardio, "
+            "freeweight, machine",
+        ),
+    ],
+)
+async def test_set_inventory_refuses_bad_rows_with_the_inventory_message_and_writes_nothing(
+    hass, aioclient_mock, equipment, message
+):
+    """Kills: a wrapped or reworded error, or a write of the list that was refused."""
+    entry = await setup_entry(hass, aioclient_mock)
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_LOCATIONS: [HOME], CONF_EQUIPMENT: [HOME_EQUIPMENT]}
+    )
+
+    with pytest.raises(ServiceValidationError) as err:
+        await _set_inventory(hass, locations=[HOME], equipment=equipment)
+
+    assert str(err.value) == message
+    assert entry.options == {CONF_LOCATIONS: [HOME], CONF_EQUIPMENT: [HOME_EQUIPMENT]}
