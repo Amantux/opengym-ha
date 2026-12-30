@@ -835,14 +835,44 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
        5 wrong for one profile (any device) → every PIN for it refused for 10
        min (in memory; a right PIN resets the count). PINs are never logged or returned, and are
        redacted from diagnostics.
-- `opengym.get_gyms` (`SupportsResponse.ONLY`; `profile` optional = all) returns `{"profiles":
-  [{profile_id, profile_name, unit, active_gym_id, equip_filter_on, gyms}]}`, asked live.
-  `opengym.set_gym` (`OPTIONAL`; `gym` id or name; `profile` may be omitted when there is exactly
-  one) resolves the gym against a fresh list, so its error can name the gyms, and posts the id.
-- `opengym.log_body_weight`: `unit` is **required** (`kg` | `lb`); nothing is inferred from HA's
-  unit system. The integration always sends `date`, in HA's time zone.
-  `opengym.get_summary` (`SupportsResponse.ONLY`). Both are callable by any HA user for any
-  profile (HA does not isolate non-admin users; documented).
+
+**Services** — the four below, registered once for the domain: they stay registered while
+entries reload:
+
+| service | fields | answers | entity effects |
+|---|---|---|---|
+| `opengym.log_body_weight` | `profile` required; `weight` required, a positive number — the gateway owns the ≤ 700 kg-equivalent limit and answers 400; `unit` required, `kg` or `lb`; `date` optional, else HA's today in HA's time zone; `config_entry_id` optional | `SupportsResponse.OPTIONAL`; with a response: `profile_id`, `profile_name`, `entry` (`date`, `value`, `unit`), `rev` | POSTs the weigh-in, then asks for a refresh: the `body_weight` sensor's state and `date` attribute update |
+| `opengym.get_summary` | `profile` optional (omitted: every profile); `config_entry_id` optional | `SupportsResponse.ONLY`; `{"profiles": [...]}` — the last good poll's profiles, or the one `profile` resolves to; `not_responding` when the last poll failed, so a stale poll is never served as current | none |
+| `opengym.get_gyms` | `profile` optional (omitted: every profile); `config_entry_id` optional | `SupportsResponse.ONLY`; `{"profiles": [{profile_id, profile_name, unit, active_gym_id, equip_filter_on, gyms}]}`, one per profile, the gyms asked live | none |
+| `opengym.set_gym` | `gym` required, an id or a name; `profile` optional — omitted, the only profile (several → `profile_required`); `config_entry_id` optional | `SupportsResponse.OPTIONAL`; with a response: `profile_id`, `profile_name`, `changed`, `active_gym`, `equip_filter_on` | switches the profile's active gym on the gateway; no entity state depends on it (gyms are not part of the poll) |
+
+`config_entry_id` picks the entry that serves the call — `entry_not_found` for an id that is not
+an openGym entry, `entry_not_loaded` when it is not loaded; omitted, the single loaded entry
+serves it (`entry_not_loaded` with none, `entry_required` with several). A `profile` is an exact
+id or, failing that, a unique case-insensitive name — never a guess: several matches →
+`ambiguous_profile`, none → `unknown_profile`. `set_gym` resolves `gym` the same way against a
+fresh list, so its error can name the gyms (`unknown_gym`, `ambiguous_gym`), and posts the id; a
+gateway 409 is `gym_conflict`. A gateway failure is never passed through;
+`_raise_for_write_error` maps it to our own message: auth → `invalid_auth`; 400 →
+`invalid_weigh_in`; 404 → `profile_not_found`; 409 → `profile_conflict`; other 4xx →
+`request_failed`; 5xx, timeouts, refused connections → `not_responding`. Nothing is inferred
+from HA's unit system: `unit` is **required**. The integration always sends `date`, in HA's time
+zone. All four are callable by any HA user for any profile (HA does not isolate non-admin users;
+documented).
+
+**Entities** — one device per profile (`{entry_id}_{profile_id}`); each entity's unique id is
+`{entry_id}_{profile_id}_{key}`, and a profile created in openGym later gets its entities
+without a reload:
+
+| entity | state | class / unit / icon | attributes |
+|---|---|---|---|
+| `body_weight` — Body weight | the weigh-in's value (`body_weight.value`), suggested display precision 1 | device class `weight`, state class measurement; unit `kg` or `lb` — the weigh-in's `unit`, else the profile's | `date` |
+| `last_workout` — Last workout | when the last workout ended (`last_workout.ended_at`); unknown when it carries no time zone | device class `timestamp` | `routine_name`, `duration_min`, `date`, `records` |
+| `workouts_this_week` — Workouts this week | `workouts_this_week`, the count | state class measurement; icon `mdi:calendar-week` | none |
+| `workouts_7d` — Workouts last 7 days | `workouts_7d`, the count | state class measurement; icon `mdi:calendar-range` | none |
+| `today_routine` — Today's routine | `Rest day` when `today.rest_day`, else `today.routine_name` | icon `mdi:dumbbell` | `date`, `rest_day` |
+| `training` — Workout in progress (binary sensor) | `training.active`; unknown when the summary has no boolean there; held through a quiet spell (below) | device class `running` | `started_at` |
+
 - Event `opengym_workout_completed` `{profile_id, profile_name, date, routine_name,
   duration_min}` fires when a profile's `last_workout` has a new id and is not older, by
   `(date, ended_at)`, than the stored one. A poll whose `last_workout` is null or not an object

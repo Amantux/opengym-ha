@@ -7,6 +7,7 @@ root:  .venv-ha/bin/python -m pytest custom_components/opengym/tests -q -o async
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 
@@ -24,7 +25,7 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 
 
 @pytest.fixture(autouse=True)
-def empty_calendar_by_default(aioclient_mock):
+def empty_calendar_by_default(request):
     """Answer GET /ha/v1/calendar with no events when a test registered no mock for it.
 
     GET /ha/v1/training (the fast path for "Workout in progress") gets a 404
@@ -36,6 +37,14 @@ def empty_calendar_by_default(aioclient_mock):
     still wins: this only answers what would otherwise be "No mock registered".
     Sessions bind ``match_request`` when they are created, after this fixture.
     """
+    if importlib.util.find_spec("pytest_homeassistant_custom_component") is None:
+        # Bare run without the harness (the repo-root conftest.py's contract):
+        # there is no aiohttp client to mock, and the only test that runs
+        # there — test_const.py — makes no HTTP calls.
+        yield
+        return
+
+    aioclient_mock = request.getfixturevalue("aioclient_mock")
     from pytest_homeassistant_custom_component.test_util.aiohttp import (
         AiohttpClientMockResponse,
     )
