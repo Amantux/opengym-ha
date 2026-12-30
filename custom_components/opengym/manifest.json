@@ -1,6 +1,9 @@
 {
   "domain": "opengym",
   "name": "openGym",
+  "after_dependencies": [
+    "ai_task"
+  ],
   "codeowners": [
     "@Amantux"
   ],
@@ -10,5 +13,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/Amantux/opengym-ha/issues",
   "requirements": [],
-  "version": "0.1.8"
+  "version": "0.7.4"
 }

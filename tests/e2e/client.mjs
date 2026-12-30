@@ -45,7 +45,7 @@ function check(name, cond, detail) {
 }
 
 /** One HTTP request. `headers` is a list of [name, value] pairs, sent exactly as given. */
-function request(method, url, { headers = [], body } = {}) {
+function request(method, url, { headers = [], body, timeout = 15_000 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const payload = body === undefined ? undefined : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
@@ -54,7 +54,7 @@ function request(method, url, { headers = [], body } = {}) {
     const flat = headers.flat();
     if (!headers.some(([k]) => k.toLowerCase() === 'host')) flat.unshift('Host', u.host);
     if (payload) flat.push('Content-Type', 'application/json', 'Content-Length', String(payload.length));
-    const req = http.request({ method, host: u.hostname, port: u.port || 80, path: u.pathname + u.search, headers: flat, timeout: 15_000, agent: false }, res => {
+    const req = http.request({ method, host: u.hostname, port: u.port || 80, path: u.pathname + u.search, headers: flat, timeout, agent: false }, res => {
       const chunks = [];
       res.on('data', c => chunks.push(c));
       res.on('end', () => {
@@ -264,6 +264,34 @@ async function phaseDefault() {
   const pB1 = sum1.json?.profiles?.find(p => p.id === bId);
   check('profile B is untouched', pB1?.body_weight === null && pB1?.rev === 0, pB1);
 
+  // --- gyms: the gateway runs upstream's own switch logic, imported from the mcp image's source --
+  const before = await viaIngress(A, 'GET', '/api/data');
+  const gym = (id, name, pairs, extra) => ({ id, name, equipment: ['barbell'], accV: 3, plates: { kg: { 20: pairs, _ts: 1 } }, dumbbells: {}, stackWeights: {}, ...extra });
+  const withGyms = {
+    ...before.json.state, equipFilterOn: true, activeEquipId: 'eqHome', invGym: 'eqHome',
+    equipProfiles: [gym('eqHome', 'Home', 1, { barDefaults: { kg: { 'olympic barbell': 15 } } }), gym('eqBig', 'Big Gym', 4, { barDefaults: {} })],
+    plates: { kg: { 20: 1, _ts: 1 } }, barDefaults: { kg: { 'olympic barbell': 15 } },
+  };
+  const gymPush = await viaIngress(A, 'PUT', '/api/data', { body: { state: withGyms, baseRev: before.json.rev }, headers: [['Sec-Fetch-Site', 'same-origin']] });
+  check('the app saves two gyms', gymPush.status === 200, `${gymPush.status} ${gymPush.text}`);
+  const gymsPath = `/ha/v1/profiles/${encodeURIComponent(aId)}`;
+  const gyms = await integration('GET', `${gymsPath}/gyms`);
+  check('GET gyms: both, with their own plates, Home active', gyms.status === 200 && gyms.json?.active_gym_id === 'eqHome'
+    && gyms.json?.gyms?.map(g => g.plates?.[0]?.pairs).join() === '1,4', gyms.text);
+  const switched = await integration('POST', `${gymsPath}/gym`, { body: { gym: 'big gym' } });
+  check('POST gym by name: 200 changed', switched.status === 200 && switched.json?.changed === true && switched.json?.active_gym?.id === 'eqBig', `${switched.status} ${switched.text}`);
+  const now = (await viaIngress(A, 'GET', '/api/data')).json?.state;
+  check('the stored document is switched: the gym\'s plates loaded, the old bars gone, the change stamped', now?.activeEquipId === 'eqBig' && now?.invGym === 'eqBig'
+    && now?.plates?.kg?.[20] === 4 && !('barDefaults' in now) && now?.edited?.activeEquipId > 0 && now?.workouts?.[0]?.id === 'w1', now && { a: now.activeEquipId, p: now.plates, b: now.barDefaults, e: now.edited });
+  const noGym = await integration('POST', `${gymsPath}/gym`, { body: { gym: 'Office' } });
+  check('POST an unknown gym: 404 listing the gyms', noGym.status === 404 && noGym.json?.gyms?.join() === 'Home,Big Gym', `${noGym.status} ${noGym.text}`);
+  const theirs = await integration('GET', '/ha/v1/assistant');
+  check('GET /ha/v1/assistant from another container, with the integration token: 404', theirs.status === 404, `${theirs.status} ${theirs.text}`);
+  const llm = await integration('GET', '/ha/llm/v1/models');
+  check('GET /ha/llm/v1/models from another container: 404', llm.status === 404, `${llm.status} ${llm.text}`);
+  const off = await integration('POST', '/ha/v1/llm/poll', { body: { entities: [] } });
+  check('coach_uses_home_assistant off: the poll says so at once', off.status === 200 && off.json?.enabled === false, `${off.status} ${off.text}`);
+
   // --- a 30 MiB video from the sidebar ------------------------------------------------------------
   // The fake ingress refuses a non-POST body over 16 MiB, as the Supervisor's ingress proxy does
   // (it reads such bodies whole, capped at 16 MiB) and passes a POST through streamed, as the
@@ -288,6 +316,19 @@ async function phaseDefault() {
   const asB = await getBytes(INGRESS + B.prefix + mediaPath);
   check('another HA user cannot fetch it (media is per profile)', asB.status === 404, `${asB.status}`);
 
+  // --- the Coach's memory (contract §6.6) ---------------------------------------------------
+  const MEMO = '- left shoulder impingement since 2024\n- hotel gym every other week';
+  const memPut = await viaIngress(A, 'PUT', '/ha/coach-memory/memory', { headers: [['Sec-Fetch-Site', 'same-origin']], body: { text: MEMO } });
+  check('coach memory: HA user A saves MEMORY.md through ingress', memPut.status === 200 && memPut.json?.memory === MEMO, `${memPut.status} ${memPut.text}`);
+  const memA = await viaIngress(A, 'GET', '/ha/coach-memory');
+  check('coach memory: A reads it back, persona off', memA.status === 200 && memA.json?.memory === MEMO && memA.json?.soul_enabled === false && memA.json?.limits?.memory === 8000, `${memA.status} ${memA.text.slice(0, 200)}`);
+  const memB = await viaIngress(B, 'GET', '/ha/coach-memory');
+  check("coach memory: HA user B gets B's own (empty), never A's", memB.status === 200 && memB.json?.memory === '', `${memB.status} ${memB.text.slice(0, 200)}`);
+  const memDirect = await request('GET', `${ADDON}/ha/coach-memory`, { headers: [['X-Remote-User-Id', A.haId]] });
+  check('coach memory: not from another container while direct access is off (403)', memDirect.status === 403 && memDirect.json?.error === DIRECT_OFF, `${memDirect.status} ${memDirect.text}`);
+  const memPage = await viaIngress(A, 'GET', '/');
+  check('the page loads ha-coach-memory.js', /<script src="\.\/ha-coach-memory\.js\?v=[^"]+"><\/script>/.test(memPage.text), memPage.text.slice(0, 400));
+
   sweepIngressFraming();
   // For run.sh: the profile ids the later phases must find again.
   console.log(`E2E_IDS ${aId || ''} ${bId || ''}`);
@@ -299,6 +340,8 @@ async function phaseRestart() {
   const meB = await viaIngress(B, 'GET', '/api/me');
   check('after restart: HA user A signs in to the same profile', meA.status === 200 && meA.json?.user?.id === EXPECT_A, meA.text);
   check('after restart: HA user B signs in to the same profile', meB.status === 200 && meB.json?.user?.id === EXPECT_B, meB.text);
+  const mem = await viaIngress(A, 'GET', '/ha/coach-memory');
+  check("after restart: A's Coach memory is kept", mem.status === 200 && /left shoulder impingement/.test(mem.json?.memory || ''), `${mem.status} ${mem.text.slice(0, 200)}`);
   const profiles = await integration('GET', '/ha/v1/profiles');
   const ids = (profiles.json?.profiles || []).map(p => p.id).sort();
   check('after restart: the integration token from before still works and lists the same profiles', profiles.status === 200
@@ -335,7 +378,30 @@ async function phaseExternalUrl() {
   sweepIngressFraming();
 }
 
-const phases = { wait: phaseWait, default: phaseDefault, restart: phaseRestart, 'external-url': phaseExternalUrl };
+/** One MCP request to the add-on's /mcp, as Home Assistant's client sends it (no Origin). */
+const mcp = (method, params) => request('POST', `${ADDON}/mcp`, {
+  headers: [...bearer(process.env.MCP_TOKEN || ''), ['Accept', 'application/json, text/event-stream'], ['MCP-Protocol-Version', '2025-06-18']],
+  body: { jsonrpc: '2.0', id: 1, method, params },
+});
+
+// assistant_access on: the token discovery announced works against /mcp, for one profile.
+async function phaseAssistant() {
+  const poll = await integration('POST', '/ha/v1/llm/poll', { body: { entities: ['ai_task.stub'] }, timeout: 40_000 }); // held up to 25 s
+  check('coach_uses_home_assistant on: the integration is given an enabled poll', poll.status === 200 && poll.json?.enabled === true, `${poll.status} ${poll.text}`);
+  const list = await mcp('tools/list', {});
+  const names = list.json?.result?.tools?.map(t => t.name) || [];
+  check('the announced token lists the MCP tools', list.status === 200 && names.includes('list_routines') && names.includes('create_routine'), `${list.status} ${list.text.slice(0, 300)}`);
+  check('no tool that logs a workout or a weigh-in', !names.includes('log_workout') && !names.includes('log_bodyweight'), names);
+  const call = await mcp('tools/call', { name: 'list_workouts', arguments: {} });
+  check('a tool call reads the admin profile\'s workout', call.status === 200 && call.json?.result?.isError !== true && call.text.includes('Push A'), call.text.slice(0, 300));
+}
+
+async function phaseAssistantOff() {
+  const list = await mcp('tools/list', {});
+  check('assistant_access off: the token announced earlier is refused (401)', list.status === 401, `${list.status} ${list.text.slice(0, 200)}`);
+}
+
+const phases = { assistant: phaseAssistant, 'assistant-off': phaseAssistantOff, wait: phaseWait, default: phaseDefault, restart: phaseRestart, 'external-url': phaseExternalUrl };
 const phase = phases[process.argv[2]];
 if (!phase) {
   console.error(`usage: node client.mjs ${Object.keys(phases).join('|')}`);

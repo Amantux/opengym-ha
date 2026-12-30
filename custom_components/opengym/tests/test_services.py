@@ -69,6 +69,8 @@ async def test_documented_services_match_registered_services(hass, aioclient_moc
     assert documented == registered == {
         "log_body_weight",
         "get_summary",
+        "get_gyms",
+        "set_gym",
         "set_inventory",
         "list_exercises",
         "set_location",

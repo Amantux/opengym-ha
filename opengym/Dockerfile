@@ -33,7 +33,7 @@ RUN for name in $(grep -o '\${[A-Z_][A-Z0-9_]*}' /etc/nginx/templates/default.co
 # api/coach/core), which is why upstream publishes it as an image and not a folder.
 FROM ghcr.io/duartesantos8/opengym-mcp:1.4.7@sha256:866898bef0fef128bfbb3e469188f9bacd6e66c71e657354c322acf22ff0d7a3 AS mcp
 
-FROM ghcr.io/duartesantos8/opengym-api:1.4.7@sha256:8f66d869af24b6c41cdb847f4ade24a42eae0d415389a6e2a51e9899fd2f4056
+FROM ghcr.io/duartesantos8/opengym-api:1.4.7@sha256:a3ce0f7d77d6b7f5a4bc4388b366094621eb22ada1c0c49b8611af750fe89fb7
 
 # Passed by the Supervisor. "dev" marks a hand build.
 ARG BUILD_VERSION=dev
@@ -88,15 +88,29 @@ COPY --from=mcp /app /opt/opengym-mcp
 COPY --from=web /usr/share/nginx/html/ /usr/share/nginx/html/
 # The gateway's page-side half (contract §6 step 6): loaded before the app, so the app's photo
 # and video uploads can stream through ingress. It does nothing outside ingress. ?v= makes a
-# browser fetch the new copy after an update. The build fails unless upstream's index.html has
+# browser fetch the new copy after an update. ha-coach.js, the Coach button (contract §6.4), goes with it,
+# and so does ha-coach-memory.js, the Coach memory sheet (§6.6).
+# The build fails unless upstream's index.html has
 # exactly one <head> element to put it in: a `<head>` alone on its line, since the word also
 # appears in prose (openGym 1.4.5 has it in a script comment, 'a script in <head>').
 COPY gateway/web/ha-ingress.js /usr/share/nginx/html/ha-ingress.js
+COPY gateway/web/ha-coach.js /usr/share/nginx/html/ha-coach.js
+COPY gateway/web/ha-rest.js /usr/share/nginx/html/ha-rest.js
+COPY gateway/web/ha-coach-memory.js /usr/share/nginx/html/ha-coach-memory.js
 RUN node -e '\
   const fs = require("fs"); const f = "/usr/share/nginx/html/index.html"; \
   const html = fs.readFileSync(f, "utf8"); const re = /^<head>[ \t]*$/gm; const n = (html.match(re) || []).length; \
   if (n !== 1) { console.error(`index.html: expected one <head> element, found ${n}`); process.exit(1); } \
-  fs.writeFileSync(f, html.replace(re, h => `${h}\n<script src="./ha-ingress.js?v=${process.argv[1]}"></script>`));' \
+  fs.writeFileSync(f, html.replace(re, h => `${h}\n<script src="./ha-ingress.js?v=${process.argv[1]}"></script>\n<script src="./ha-coach.js?v=${process.argv[1]}"></script>\n<script src="./ha-rest.js?v=${process.argv[1]}"></script>\n<script src="./ha-coach-memory.js?v=${process.argv[1]}"></script>`));' \
+  "${BUILD_VERSION}"
+# ha-ai-consent.js, the Coach consent banner (contract §6.3), goes in after the scripts above,
+# beside the one ha-rest.js line the step above wrote. The build fails unless that line is there once.
+COPY gateway/web/ha-ai-consent.js /usr/share/nginx/html/ha-ai-consent.js
+RUN node -e '\
+  const fs = require("fs"); const f = "/usr/share/nginx/html/index.html"; const v = process.argv[1]; \
+  const html = fs.readFileSync(f, "utf8"); const line = `<script src="./ha-rest.js?v=${v}"></script>`; \
+  if (html.split(line).length !== 2) { console.error("index.html: expected the ha-rest.js script once"); process.exit(1); } \
+  fs.writeFileSync(f, html.replace(line, `${line}\n<script src="./ha-ai-consent.js?v=${v}"></script>`));' \
   "${BUILD_VERSION}"
 COPY --from=web /etc/nginx/templates/default.conf.template /etc/opengym/nginx/default.conf.template
 # Root's, like the template: the web stage wrote it as its unprivileged user, and root renders it.

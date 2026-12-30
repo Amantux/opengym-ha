@@ -1,16 +1,19 @@
-"""Repo-wide pytest defaults for running from the repository root.
+"""Root pytest configuration for running from the repository root.
 
-The integration suite needs pytest-homeassistant-custom-component (a real Home
-Assistant), installed in `.venv-ha` — see README "Integration tests". A bare
-`pytest` can also run in an environment without that harness (a lint venv, a
-plain image). There, the Home Assistant tests cannot even be imported, which
-would abort collection with exit code 2 and say nothing about the code.
+The nightly full run's entry point is a plain `pytest` at the repo root, in
+an image that carries pytest but none of the suites' dependencies. The
+integration suite needs pytest-homeassistant-custom-component (a real Home
+Assistant), installed in `.venv-ha` — see README "Integration tests". There,
+the Home Assistant test modules cannot even be imported, which would abort
+collection with exit code 2 and say nothing about the code.
 
-So when the harness is absent this file skips exactly the modules that import
-it, and leaves the pure tests running: `custom_components/opengym/inventory.py`
-and `const.py` have no Home Assistant imports, and are reached through the real
-package path using a package shim, because the integration's `__init__.py` (which
-does import Home Assistant) is what cannot be loaded here.
+So when the harness is absent this file skips every test module except the
+pure ones, and leaves those running: `const.py` and `inventory.py`
+have no Home Assistant import, and are reached through the real package path
+using a package shim, because the integration's `__init__.py` (which does
+import Home Assistant) is what cannot be loaded here. Skipped modules are
+reported, not swallowed: the run's header names the count and points at the
+venv that runs them.
 
 When the harness is installed none of this applies: nothing is ignored, no
 fixture is replaced, no shim is installed, and the package imports normally.
@@ -26,20 +29,12 @@ import types
 import pytest
 
 _TESTS = "custom_components/opengym/tests"
-# Test modules that import Home Assistant or its harness at module scope
-# (test_inventory.py is deliberately absent: it is pure, and the reason this
-# file exists). A new Home Assistant test belongs in this list.
-_HARNESS_MODULES = (
-    f"{_TESTS}/test_config_flow.py",
-    f"{_TESTS}/test_coordinator.py",
-    f"{_TESTS}/test_diagnostics.py",
-    f"{_TESTS}/test_list_exercises.py",
-    f"{_TESTS}/test_location.py",
-    f"{_TESTS}/test_options_flow.py",
-    f"{_TESTS}/test_sensor.py",
-    f"{_TESTS}/test_services.py",
-    f"{_TESTS}/test_zone_watch.py",
-)
+# The only test modules that load without the harness: they import neither Home
+# Assistant nor a shipped module that does. Everything else is skipped by
+# default, because a test module that imports Home Assistant aborts collection
+# with exit code 2 — a bare run must not depend on someone remembering to add a
+# new module to a list.
+_PURE_MODULES = frozenset({"test_const.py", "test_inventory.py"})
 
 
 def _harness_installed() -> bool:
@@ -47,14 +42,21 @@ def _harness_installed() -> bool:
 
 
 if not _harness_installed():
-    collect_ignore = list(_HARNESS_MODULES)
+    collect_ignore = sorted(
+        f"{_TESTS}/{path.name}"
+        for path in (Path(__file__).parent / _TESTS).glob("test_*.py")
+        if path.name not in _PURE_MODULES
+    )
 
     # Import custom_components.opengym.const / .inventory without running the
-    # integration's __init__.py: those two modules are the shipped files, and
-    # their relative imports resolve against this package exactly as they do in
-    # Home Assistant. Both names are registered because pytest collects this
-    # directory as the package `opengym` (custom_components has no __init__.py),
-    # while the tests import it as `custom_components.opengym`.
+    # integration's __init__.py: those two modules are shipped files, and their
+    # imports resolve against this package exactly as they do in Home
+    # Assistant. Both names are registered because pytest collects this
+    # directory as the package `opengym` (custom_components has no __init__.py,
+    # so pytest's package root for it is custom_components/ and Package.setup()
+    # imports the package's __init__.py under that bare name), while the tests
+    # import it as `custom_components.opengym`. The shim has to answer to
+    # whichever arrives first.
     _package = types.ModuleType("custom_components.opengym")
     _package.__path__ = [str(Path(__file__).parent / "custom_components" / "opengym")]
     sys.modules.setdefault("custom_components.opengym", _package)
@@ -68,7 +70,7 @@ if not _harness_installed():
     def pytest_report_header(config: pytest.Config) -> str:
         return (
             "homeassistant test harness not installed: skipped "
-            f"{len(_HARNESS_MODULES)} Home Assistant test modules, ran the pure ones "
+            f"{len(collect_ignore)} Home Assistant test modules, ran the pure ones "
             "(install with: uv venv .venv-ha --python 3.14 && uv pip install --python "
             ".venv-ha/bin/python -r custom_components/opengym/tests/requirements_test.txt)"
         )

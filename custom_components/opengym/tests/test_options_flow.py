@@ -113,6 +113,9 @@ async def test_inventory_is_stored_in_entry_options_and_survives_a_reload(
 
     assert result["type"] is FlowResultType.MENU
     assert result["menu_options"] == [
+        "coach_context",
+        "coach_backup",
+        "shared_devices",
         "add_location",
         "add_equipment",
         "remove_location",
@@ -138,6 +141,9 @@ async def test_added_equipment_is_normalized_and_stored_under_its_location(
     assert result["type"] is FlowResultType.MENU
     assert entry.options[CONF_EQUIPMENT] == [EQUIPMENT_ROW]
     assert result["menu_options"] == [
+        "coach_context",
+        "coach_backup",
+        "shared_devices",
         "add_location",
         "add_equipment",
         "remove_location",
@@ -206,6 +212,9 @@ async def test_equipment_is_removed_by_id_then_the_location(hass, aioclient_mock
     assert result["type"] is FlowResultType.MENU
     assert entry.options[CONF_EQUIPMENT] == []
     assert result["menu_options"] == [
+        "coach_context",
+        "coach_backup",
+        "shared_devices",
         "add_location",
         "add_equipment",
         "remove_location",
@@ -217,7 +226,13 @@ async def test_equipment_is_removed_by_id_then_the_location(hass, aioclient_mock
 
     assert result["type"] is FlowResultType.MENU
     assert entry.options[CONF_LOCATIONS] == []
-    assert result["menu_options"] == ["add_location", "done"]
+    assert result["menu_options"] == [
+        "coach_context",
+        "coach_backup",
+        "shared_devices",
+        "add_location",
+        "done",
+    ]
 
 
 async def test_the_same_equipment_name_at_two_locations_gets_distinct_ids(

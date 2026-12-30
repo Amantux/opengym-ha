@@ -1,4 +1,4 @@
-"""Config flow: Supervisor discovery (+ confirm), manual setup, and reauth."""
+"""Config flow: Supervisor discovery (+ confirm), manual setup, reauth; options."""
 
 from __future__ import annotations
 
@@ -20,9 +20,13 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import DOMAIN as HOMEASSISTANT_DOMAIN
 from homeassistant.core import callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    BooleanSelector,
+    DeviceSelector,
+    DeviceSelectorConfig,
     EntitySelector,
     EntitySelectorConfig,
     NumberSelector,
@@ -31,6 +35,7 @@ from homeassistant.helpers.selector import (
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -40,10 +45,15 @@ from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 from .const import (
     ADDON_UNIQUE_ID,
     CONF_ADDON_SLUG,
+    CONF_COACH_BACKUP,
+    CONF_COACH_CONTEXT,
     CONF_EQUIPMENT,
     CONF_HOST,
     CONF_LOCATIONS,
     CONF_PORT,
+    CONF_SHARED_DEVICES,
+    CONF_SHARED_PINS,
+    CONF_SHARED_PROFILES,
     CONF_TOKEN,
     DEFAULT_PORT,
     DOMAIN,
@@ -52,6 +62,7 @@ from .const import (
     UNITS,
 )
 from .coordinator import OpenGymAuthError, OpenGymClient, OpenGymError, base_url
+from .coach_llm import ai_task_entities, backup_entity, preferred_entity
 from .inventory import (
     InventoryError,
     Row,
@@ -150,8 +161,9 @@ class OpenGymConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry: ConfigEntry) -> OpenGymOptionsFlow:
-        """Edit the inventory stored in the entry options (contract §9.1)."""
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """The entry's settings: the AI Coach, shared voice devices, and the
+        locations and equipment inventory (contract §9.1)."""
         return OpenGymOptionsFlow(config_entry)
 
     async def _async_validate(self, host: str, port: int, token: str) -> str | None:
@@ -358,20 +370,328 @@ class OpenGymConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
-class OpenGymOptionsFlow(OptionsFlow):
-    """Add and remove locations and equipment (options flow, contract §9.1).
+# The options forms' fields; picks are stored as {profile id: [entity ids]}
+# under CONF_COACH_CONTEXT.
+CONF_ENTITIES = "entities"
+CONF_PROFILE = "profile"
 
-    Every mutation rewrites both lists in the entry options after normalizing
-    them, so the inventory lives only in Home Assistant's config entry store:
-    there is no module-level copy to fall out of step, and a reload reads the
-    same values back. Inventory errors are shown as the form's base error with
-    the message inventory.py produced.
+
+# The shared-device steps' fields (stored under CONF_SHARED_*; see assist.py).
+CONF_PROFILES = "profiles"
+CONF_DEVICE = "device"
+CONF_PROFILE = "profile"
+CONF_UNBIND = "unbind"
+CONF_PIN = "pin"
+CONF_CLEAR_PIN = "clear_pin"
+PIN_PATTERN = re.compile(r"[0-9]{4,8}")
+
+
+class OpenGymOptionsFlow(OptionsFlow):
+    """A menu of the integration's settings; each entry is its own step.
+
+    The Coach and shared-device steps act on the add-on's entry; the inventory
+    steps rewrite both lists in the entry options after normalizing them, so
+    the inventory lives only in Home Assistant's config entry store: there is
+    no module-level copy to fall out of step, and a reload reads the same
+    values back.
     """
 
     def __init__(self, config_entry: ConfigEntry) -> None:
-        # The entry is handed to async_get_options_flow by both HA 2024.11
-        # (where OptionsFlow has no config_entry) and newer cores.
+        # The entry is handed to async_get_options_flow by Home Assistant 2024.11
+        # too, where OptionsFlow itself has no config_entry property.
         self._entry = config_entry
+        # The enabled profiles as openGym listed them when the owner opened the
+        # Coach entry (id -> name), and the one being edited.
+        self._profiles: dict[str, str] = {}
+        self._profile_id: str | None = None
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The menu: the Coach and shared-device settings, then the inventory."""
+        try:
+            locations, equipment = self._current()
+        except InventoryError:
+            return self.async_abort(reason="invalid_inventory")
+        menu = ["coach_context", "coach_backup", "shared_devices", "add_location"]
+        if locations:
+            menu.extend(("add_equipment", "remove_location"))
+        if equipment:
+            menu.append("remove_equipment")
+        menu.append("done")
+        return self.async_show_menu(step_id="init", menu_options=menu)
+
+    async def async_step_coach_backup(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick the AI Task entity the Coach asks when the first gives no answer."""
+        entry = self._entry
+        if CONF_ADDON_SLUG not in entry.data:
+            return self.async_abort(reason="coach_not_here")
+        writes = ai_task_entities(self.hass)
+        preferred = preferred_entity(self.hass)
+        current = backup_entity(entry)
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            current = user_input.get(CONF_COACH_BACKUP) or None
+            if current is not None and current == preferred:
+                errors[CONF_COACH_BACKUP] = "backup_is_preferred"
+            elif current is not None and current not in writes:
+                errors[CONF_COACH_BACKUP] = "backup_cannot_write"
+            else:
+                options = {k: v for k, v in entry.options.items() if k != CONF_COACH_BACKUP}
+                if current is not None:
+                    options[CONF_COACH_BACKUP] = current
+                return self.async_create_entry(data=options)
+        # suggested_value, not default: a default would come back when the field is cleared.
+        field = vol.Optional(
+            CONF_COACH_BACKUP, description={"suggested_value": current} if current else None
+        )
+        schema = vol.Schema(
+            {field: EntitySelector(EntitySelectorConfig(domain="ai_task"))}
+        )
+        state = self.hass.states.get(preferred) if preferred else None
+        return self.async_show_form(
+            step_id="coach_backup",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"preferred": state.name if state else preferred or "-"},
+        )
+
+    async def async_step_coach_context(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick the profile whose Home Assistant readings go with its Coach requests."""
+        entry = self._entry
+        if CONF_ADDON_SLUG not in entry.data:
+            return self.async_abort(reason="coach_not_here")
+        if user_input is None:
+            client = getattr(getattr(entry, "runtime_data", None), "client", None)
+            if client is None:
+                return self.async_abort(reason="not_loaded")
+            try:
+                listed = await client.async_get_profiles()
+            except OpenGymError:
+                return self.async_abort(reason="not_loaded")
+            self._profiles = {
+                p["id"]: str(p.get("name") or p["id"])
+                for p in listed
+                if isinstance(p, dict) and isinstance(p.get("id"), str)
+            }
+            if not self._profiles:
+                return self.async_abort(reason="no_profiles")
+            if len(self._profiles) == 1:
+                (self._profile_id,) = self._profiles
+                return await self.async_step_coach_context_entities()
+            schema = vol.Schema(
+                {
+                    vol.Required(CONF_PROFILE): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=pid, label=name)
+                                for pid, name in self._profiles.items()
+                            ]
+                        )
+                    )
+                }
+            )
+            return self.async_show_form(step_id="coach_context", data_schema=schema)
+        profile_id = user_input.get(CONF_PROFILE)
+        if profile_id not in self._profiles:
+            return self.async_abort(reason="no_profiles")
+        self._profile_id = profile_id
+        return await self.async_step_coach_context_entities()
+
+    async def async_step_coach_context_entities(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The entities for one profile; stored under that profile's id only."""
+        entry = self._entry
+        profile_id = self._profile_id
+        if profile_id is None:
+            return self.async_abort(reason="not_loaded")
+        stored = entry.options.get(CONF_COACH_CONTEXT)
+        stored = dict(stored) if isinstance(stored, dict) else {}
+        if user_input is not None:
+            picked = [e for e in user_input.get(CONF_ENTITIES, []) if isinstance(e, str)]
+            if picked:
+                stored[profile_id] = picked
+            else:
+                stored.pop(profile_id, None)
+            return self.async_create_entry(data={**entry.options, CONF_COACH_CONTEXT: stored})
+        current = stored.get(profile_id)
+        schema = vol.Schema(
+            {
+                vol.Optional(
+                    CONF_ENTITIES, default=list(current) if isinstance(current, list) else []
+                ): EntitySelector(EntitySelectorConfig(multiple=True)),
+            }
+        )
+        return self.async_show_form(
+            step_id="coach_context_entities",
+            data_schema=schema,
+            description_placeholders={"profile": self._profiles.get(profile_id, profile_id)},
+        )
+
+    # ------------------------------------------------------------------
+    # Shared voice devices (assist.py's "openGym (shared device)" API).
+    # Read by the tools at call time, so a change applies without a reload.
+    # ------------------------------------------------------------------
+    def _shared(self) -> tuple[ConfigEntry, dict[str, str]] | None:
+        """The entry and its current profiles (id -> name), or None if not loaded."""
+        entry = self._entry
+        profiles = getattr(getattr(entry, "runtime_data", None), "data", None)
+        if not profiles:
+            return None
+        return entry, {pid: str(p.get("name") or pid) for pid, p in profiles.items()}
+
+    def _device_name(self, device_id: str) -> str:
+        device = dr.async_get(self.hass).async_get(device_id)
+        if device is None:
+            return device_id
+        return device.name_by_user or device.name or device_id
+
+    async def async_step_shared_devices(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if (found := self._shared()) is None:
+            return self.async_abort(reason="not_loaded")
+        entry, names = found
+        options = entry.options
+        allowed = [names[p] for p in options.get(CONF_SHARED_PROFILES) or [] if p in names]
+        bound = [
+            f"{self._device_name(d)}: {names.get(p, '?')}"
+            for d, p in (options.get(CONF_SHARED_DEVICES) or {}).items()
+        ]
+        pins = [names[p] for p in options.get(CONF_SHARED_PINS) or {} if p in names]
+        return self.async_show_menu(
+            step_id="shared_devices",
+            menu_options=["shared_profiles", "shared_bind", "shared_pin"],
+            description_placeholders={
+                "allowed": ", ".join(sorted(allowed)) or "-",
+                "bound": ", ".join(sorted(bound)) or "-",
+                "pins": ", ".join(sorted(pins)) or "-",
+            },
+        )
+
+    async def async_step_shared_profiles(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if (found := self._shared()) is None:
+            return self.async_abort(reason="not_loaded")
+        entry, names = found
+        if user_input is not None:
+            picked = [p for p in user_input.get(CONF_PROFILES, []) if p in names]
+            return self.async_create_entry(data={**entry.options, CONF_SHARED_PROFILES: picked})
+        current = [p for p in entry.options.get(CONF_SHARED_PROFILES) or [] if p in names]
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_PROFILES, default=current): SelectSelector(
+                    SelectSelectorConfig(
+                        options=_profile_options(names),
+                        multiple=True,
+                        mode=SelectSelectorMode.LIST,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(step_id="shared_profiles", data_schema=schema)
+
+    async def async_step_shared_bind(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if (found := self._shared()) is None:
+            return self.async_abort(reason="not_loaded")
+        entry, names = found
+        devices = dict(entry.options.get(CONF_SHARED_DEVICES) or {})
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            device = user_input.get(CONF_DEVICE) or None
+            profile = user_input.get(CONF_PROFILE) or None
+            if (device is None) != (profile is None) or (profile and profile not in names):
+                errors["base"] = "bind_incomplete"
+            else:
+                for gone in user_input.get(CONF_UNBIND, []):
+                    devices.pop(gone, None)
+                if device and profile:
+                    devices[device] = profile
+                return self.async_create_entry(
+                    data={**entry.options, CONF_SHARED_DEVICES: devices}
+                )
+        fields: dict[Any, Any] = {
+            vol.Optional(CONF_DEVICE): DeviceSelector(
+                DeviceSelectorConfig(entity={"domain": "assist_satellite"})
+            ),
+            vol.Optional(CONF_PROFILE): SelectSelector(
+                SelectSelectorConfig(
+                    options=_profile_options(names), mode=SelectSelectorMode.DROPDOWN
+                )
+            ),
+        }
+        if devices:
+            fields[vol.Optional(CONF_UNBIND, default=[])] = SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(
+                            value=d, label=f"{self._device_name(d)}: {names.get(p, '?')}"
+                        )
+                        for d, p in devices.items()
+                    ],
+                    multiple=True,
+                    mode=SelectSelectorMode.LIST,
+                )
+            )
+        return self.async_show_form(
+            step_id="shared_bind", data_schema=vol.Schema(fields), errors=errors
+        )
+
+    async def async_step_shared_pin(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if (found := self._shared()) is None:
+            return self.async_abort(reason="not_loaded")
+        entry, names = found
+        allowed = {
+            p: names[p] for p in entry.options.get(CONF_SHARED_PROFILES) or [] if p in names
+        }
+        if not allowed:
+            return self.async_abort(reason="no_shared_profiles")
+        pins = dict(entry.options.get(CONF_SHARED_PINS) or {})
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            profile = user_input.get(CONF_PROFILE)
+            # Blank means unchanged; clearing is its own explicit switch.
+            pin = str(user_input.get(CONF_PIN) or "").strip()
+            clear = bool(user_input.get(CONF_CLEAR_PIN))
+            if profile not in allowed:
+                errors["base"] = "pick_profile"
+            elif clear and pin:
+                errors["base"] = "pin_and_clear"
+            elif pin and not PIN_PATTERN.fullmatch(pin):
+                errors[CONF_PIN] = "invalid_pin"
+            else:
+                if clear:
+                    pins.pop(profile, None)
+                elif pin:
+                    pins[profile] = pin
+                return self.async_create_entry(data={**entry.options, CONF_SHARED_PINS: pins})
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_PROFILE): SelectSelector(
+                    SelectSelectorConfig(
+                        options=_profile_options(allowed), mode=SelectSelectorMode.DROPDOWN
+                    )
+                ),
+                vol.Optional(CONF_PIN): _TOKEN_SELECTOR,
+                vol.Optional(CONF_CLEAR_PIN, default=False): BooleanSelector(),
+            }
+        )
+        # Never suggest the submitted values back: the form would carry the PIN.
+        with_pin = sorted(allowed[p] for p in pins if p in allowed)
+        return self.async_show_form(
+            step_id="shared_pin",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"pins": ", ".join(with_pin) or "-"},
+        )
 
     def _current(self) -> tuple[tuple[Row, ...], tuple[Row, ...]]:
         """The stored inventory, normalized; it is valid because we wrote it."""
@@ -399,20 +719,6 @@ class OpenGymOptionsFlow(OptionsFlow):
                 CONF_EQUIPMENT: list(equipment),
             },
         )
-
-    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """The menu: what can be added or removed from what is stored."""
-        try:
-            locations, equipment = self._current()
-        except InventoryError:
-            return self.async_abort(reason="invalid_inventory")
-        menu = ["add_location"]
-        if locations:
-            menu.extend(("add_equipment", "remove_location"))
-        if equipment:
-            menu.append("remove_equipment")
-        menu.append("done")
-        return self.async_show_menu(step_id="init", menu_options=menu)
 
     async def async_step_add_location(
         self, user_input: dict[str, Any] | None = None
@@ -561,3 +867,10 @@ class OpenGymOptionsFlow(OptionsFlow):
     async def async_step_done(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Finish: the mutations were already written as they happened."""
         return self.async_create_entry(title="", data=dict(self._entry.options))
+
+
+def _profile_options(names: Mapping[str, str]) -> list[SelectOptionDict]:
+    return [
+        SelectOptionDict(value=pid, label=name)
+        for pid, name in sorted(names.items(), key=lambda item: item[1].casefold())
+    ]

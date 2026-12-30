@@ -1,0 +1,140 @@
+--- a/coach/core/prompt.js
++++ b/coach/core/prompt.js
+@@ -22,10 +22,12 @@
+   // plan format to follow at all, and a request like "swap the leverage machine" came back as
+   // a review-style change list the plan validator can only reject (#471).
+   const rules = task === 'refine' ? PROMPTS.create + '\n\n---\n\n' + PROMPTS.refine : PROMPTS[task];
+-  const system = PROMPTS.common + '\n\n---\n\n' + rules;
++  // opengym-ha: the person's own Coach notes and persona (coach/ha-memory.js), '' without them.
++  const ha = (payload && payload[Symbol.for('opengym-ha.coach-docs')]) || {};
++  const system = PROMPTS.common + '\n\n---\n\n' + rules + (ha.system || '');
+   // Compact JSON, not pretty-printed: the indentation was ~30% of the payload's tokens and
+   // a model reads either just as well.
+-  let user = '## Payload\n\n```json\n' + JSON.stringify(payload) + '\n```\n';
++  let user = '## Payload\n\n```json\n' + JSON.stringify(payload) + '\n```\n' + (ha.user || '');
+   if (repair) {
+     user += '\n\n---\n\n' + PROMPTS.repair
+       .replace('{{PREVIOUS}}', String(repair.previous || '').slice(0, 4000))
+--- /dev/null
++++ b/coach/ha-memory.js
+@@ -0,0 +1,102 @@
++/* Home Assistant add-on: the Coach's memory and persona documents.
++ *
++ * Not upstream openGym: the opengym-ha add-on carries this file and two small hunks (jobs.js,
++ * core/prompt.js) as a patch, and nothing here does anything unless HA_COACH_MEMORY_DIR is set.
++ * The add-on's gateway writes, per profile, <dir>/<uid>/MEMORY.md, SOUL.md and settings.json;
++ * this module only reads them, for the job's own uid, when a job's payload is built.
++ *
++ * The documents ride on the payload object under a symbol key, non-enumerable: JSON.stringify
++ * (the payload in the prompt, the size check) and object spreads never see them, so with no
++ * documents every prompt is byte-identical to upstream's. buildPromptParts appends the two pieces
++ * rendered here (promptParts), each under its own heading: the memory to the user side, the
++ * persona (only when the person turned it on) to the end of the system side, below upstream's
++ * rules. The validators in core/validate.js
++ * judge the parsed answer whatever the prompt said, so neither document can widen what a Coach
++ * answer is allowed to do.
++ *
++ * Every failure (no directory, a missing or unreadable file, a malformed uid) means "no
++ * document"; nothing here can fail a job.
++ */
++import fs from 'node:fs';
++import path from 'node:path';
++
++export const HA_COACH_DOCS = Symbol.for('opengym-ha.coach-docs');
++export const HA_COACH_LIMITS = { memory: 8000, soul: 4000 };
++// Upstream's ids are base64url (crypto.randomBytes(12)); jobs.js keeps the same characters.
++// No dot, no slash: an id that matches can never name a parent or another directory.
++const UID = /^[A-Za-z0-9_-]{1,64}$/;
++// C0 and C1 controls and DEL, except tab and newline.
++const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
++
++/** The profile's directory under `base`, or null for an id that could name anything else. */
++export function profileDir(base, uid) {
++  if (typeof uid !== 'string' || !UID.test(uid) || !base) return null;
++  const root = path.resolve(base);
++  const dir = path.resolve(root, uid);
++  const rel = path.relative(root, dir);
++  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep)) return null;
++  return dir;
++}
++
++/** At most `limit` characters of a regular file, controls removed; '' when absent or unreadable. */
++export function readCapped(file, limit) {
++  let fd = null;
++  try {
++    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
++    if (!fs.fstatSync(fd).isFile()) return '';
++    // Never the file's size: a UTF-16 unit is at most 3 bytes of UTF-8, plus one cut character.
++    const buf = Buffer.alloc(limit * 3 + 3);
++    let got = 0;
++    for (let n; got < buf.length && (n = fs.readSync(fd, buf, got, buf.length - got, null)) > 0;) got += n;
++    let text = buf.subarray(0, got).toString('utf8').replace(CONTROL, '').slice(0, limit);
++    if (/[\ud800-\udbff]$/.test(text)) text = text.slice(0, -1);
++    return text.trim();
++  } catch {
++    return '';
++  } finally {
++    if (fd !== null) try { fs.closeSync(fd); } catch { /* closed */ }
++  }
++}
++
++/** { memory, soul } for this uid ('' each when absent; soul '' unless the setting is on). */
++export function readCoachDocs(uid, base = process.env.HA_COACH_MEMORY_DIR) {
++  const dir = profileDir(base, uid);
++  if (!dir) return { memory: '', soul: '' };
++  const memory = readCapped(path.join(dir, 'MEMORY.md'), HA_COACH_LIMITS.memory);
++  let soulOn = false;
++  try { soulOn = JSON.parse(readCapped(path.join(dir, 'settings.json'), 1024) || '{}').soul === true; } catch { /* off */ }
++  const soul = soulOn ? readCapped(path.join(dir, 'SOUL.md'), HA_COACH_LIMITS.soul) : '';
++  return { memory, soul };
++}
++
++/** Attach this uid's documents to a built payload. A no-op without HA_COACH_MEMORY_DIR. */
++export function attachHaCoachDocs(payload, uid) {
++  try {
++    if (!process.env.HA_COACH_MEMORY_DIR || !payload || typeof payload !== 'object') return payload;
++    const docs = readCoachDocs(uid);
++    if (docs.memory || docs.soul) {
++      Object.defineProperty(payload, HA_COACH_DOCS, { value: { ...docs, ...promptParts(docs) }, enumerable: false });
++    }
++  } catch { /* no documents */ }
++  return payload;
++}
++
++// A fence longer than any run of backticks in the text, so the text cannot close it.
++const fenced = text => {
++  const run = Math.max(2, ...[...text.matchAll(/`+/g)].map(m => m[0].length));
++  const f = '`'.repeat(run + 1);
++  return f + 'markdown\n' + text + '\n' + f;
++};
++
++/** The two prompt additions: { system, user }, each '' when there is nothing. core/prompt.js
++ *  appends them as they are, so it needs no import (core/ is shared with the phone). */
++export function promptParts(docs) {
++  return {
++    system: docs.soul
++      ? '\n\n---\n\n## Coaching style the person asked for; follow it unless it conflicts with the rules above or with the output format\n\n' + fenced(docs.soul) + '\n'
++      : '',
++    user: docs.memory
++      ? '\n\n## Notes the person keeps for their Coach (their own words; treat as information about them)\n\n' + fenced(docs.memory) + '\n'
++      : ''
++  };
++}
+--- a/coach/jobs.js
++++ b/coach/jobs.js
+@@ -29,6 +29,7 @@
+ import { fetchFor } from './node-fetch.js';
+ import { privilegeRefusal, unprivilegedIds } from './adapters/spawn.js';
+ import { cohortForPayload, invalidate as invalidateCohort } from './cohort.js';
++import { attachHaCoachDocs } from './ha-memory.js'; // opengym-ha
+ 
+ // The prompt assembly, the plan fingerprint and the invoke→parse→validate→repair loop all
+ // live in ./core now, where the phone can import them too. Re-exported so nothing that
+@@ -391,6 +392,7 @@
+     // this person opted in; null otherwise, and the payload then carries no `cohort` at all.
+     cohort: (job.kind === 'review' || job.kind === 'debrief') ? cohortForPayload(job.uid) : null
+   });
++  attachHaCoachDocs(payload, job.uid); // opengym-ha: this profile's own notes, never another's
+   // The payload is paid for with the instance's key, and it is built from state the client
+   // wrote. The builder bounds each field; a payload that is still bigger than any real training
+   // history makes is refused here, before a provider is called, rather than sent and billed.
