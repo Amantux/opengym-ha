@@ -32,14 +32,21 @@ async function setup({ answer, agree = [FIRST_KEY, SPARE_KEY], report = REPORT, 
   const jobs = [];
   let stop = false;
   const post = (p, body) => request(gw.url, { method: 'POST', path: p, headers: ha, body: JSON.stringify(body) });
-  await Promise.race([post('/ha/v1/llm/poll', report), new Promise(r => setTimeout(r, 150))]);
+  // The report goes out on a poll, which the gateway holds until work arrives.
+  // Keep that poll's answer: a chat that queues its first job while the poll is
+  // still held hands the job to it, and dropping the response loses the job
+  // (the chat then waits out the first AI's whole timeout).
+  const prime = post('/ha/v1/llm/poll', report).then(r => json(r).request ?? null);
+  await Promise.race([prime, new Promise(r => setTimeout(r, 150))]);
   const loop = (async () => {
+    let job = await prime;
     while (!stop) {
-      const { request: job } = json(await post('/ha/v1/llm/poll', report));
+      if (!job) job = json(await post('/ha/v1/llm/poll', report)).request;
       if (!job) continue;
       jobs.push(job);
       const out = await answer(job, consent);
       if (out) await post('/ha/v1/llm/result', { id: job.id, ...out });
+      job = null;
     }
   })();
   cleanups.push(async () => { stop = true; await loop; await gw.close(); });
