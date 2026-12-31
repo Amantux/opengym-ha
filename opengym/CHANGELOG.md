@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.5
 
 - Tell Home Assistant what equipment each training location has and which one you are in — with
   `opengym.set_location`, the new current-location `select`, or the `opengym_location_entered`
