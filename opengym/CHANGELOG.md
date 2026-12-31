@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Tell Home Assistant what equipment each training location has and which one you are in — with
+  `opengym.set_location`, the new current-location `select`, or the `opengym_location_entered`
+  event when your phone enters a location's zone. `opengym.list_exercises` then lists only the
+  exercises that equipment can support.
+
 ## 0.7.4
 
 - The question whether the Coach may use Home Assistant's AI is now a banner under the Coach's name, with **Accept**, **Reject** and **Details**, instead of a sheet and a button that covered the title. Your answer is kept on every device. After **Reject** the banner says the Coach is off and lets you accept later. If you already agreed, nothing is asked again. To change your answer, open the Coach chat's **⋯** menu and tap **Home Assistant AI**.

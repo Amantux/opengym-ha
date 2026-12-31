@@ -30,6 +30,7 @@ from custom_components.opengym.const import (
 from custom_components.opengym.tests.common import (
     ADDON_SLUG,
     ALEX,
+    EXERCISES_URL,
     HOST,
     PORT,
     SUMMARY_URL,
@@ -89,6 +90,7 @@ async def _set_up_with_rejected_token(hass, aioclient_mock, entry):
     assert len(_reauth_flows(hass)) == 1
     aioclient_mock.clear_requests()
     aioclient_mock.get(SUMMARY_URL, json=summary(ALEX))
+    aioclient_mock.get(EXERCISES_URL, json={"exercises": []})
 
 
 async def _user_flow(hass, user_input=USER_INPUT):
@@ -323,6 +325,7 @@ async def test_hassio_ignored_add_on_entry_stays_ignored(hass, aioclient_mock, c
 
 async def test_hassio_rediscovery_reloads_a_loaded_entry(hass, aioclient_mock):
     aioclient_mock.get(SUMMARY_URL, json=summary(ALEX))
+    aioclient_mock.get(EXERCISES_URL, json={"exercises": []})
     entry = make_entry(hass, token="old-token")
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -391,6 +394,7 @@ async def test_hassio_rediscovery_closes_the_reauth_a_rejected_poll_opened(hass,
     assert len(_reauth_flows(hass)) == 1
     aioclient_mock.clear_requests()
     aioclient_mock.get(SUMMARY_URL, json=summary(ALEX))
+    aioclient_mock.get(EXERCISES_URL, json={"exercises": []})
 
     await _start_hassio(hass, "new-token")
     await hass.async_block_till_done()

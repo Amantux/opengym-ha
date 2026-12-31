@@ -66,7 +66,15 @@ async def test_documented_services_match_registered_services(hass, aioclient_moc
         documented = set(yaml.safe_load(fh))
     registered = set(hass.services.async_services().get(DOMAIN, {}))
 
-    assert documented == registered == {"log_body_weight", "get_summary", "get_gyms", "set_gym"}
+    assert documented == registered == {
+        "log_body_weight",
+        "get_summary",
+        "get_gyms",
+        "set_gym",
+        "set_inventory",
+        "list_exercises",
+        "set_location",
+    }
 
 
 def test_translations_mirror_strings_json():
@@ -262,6 +270,7 @@ async def _second_entry(hass, aioclient_mock) -> MockConfigEntry:
     )
     other.add_to_hass(hass)
     aioclient_mock.get("http://gym2.local:8099/ha/v1/summary", json=summary(SAM))
+    aioclient_mock.get("http://gym2.local:8099/ha/v1/exercises", json={"exercises": []})
     assert await hass.config_entries.async_setup(other.entry_id)
     await hass.async_block_till_done()
     return other

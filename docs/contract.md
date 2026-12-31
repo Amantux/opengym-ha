@@ -733,6 +733,46 @@ integration's calendar entity. Read from disk like the summary (no pull recorded
 - `404 {"error":"unknown profile"}` for a missing, disabled or absent `profile`; `502` when the
   state file does not parse or upstream's calendar rules cannot be loaded (logged once; the rest
   of the add-on runs).
+### `GET /ha/v1/exercises` — not served yet: the pinned upstream has no library
+
+Contracted answer: `200 {"exercises": [{"id": "…", "name": "…", "requirements": ["barbell", …]}, …]}`
+— one row per exercise in library order, each row passed through unchanged (a caller gets the
+library's own objects back; `opengym.list_exercises` reads only `requirements` and keeps the
+rest). `requirements` is optional, and an exercise without it is available everywhere. The
+catalogue and those tags are the exercise library's schema, which ships in Amantux/openGym
+(§11), not here: this repository keeps no exercise list, no muscle mapping and no second
+catalogue store.
+
+The gateway serves no such route, so `opengym.list_exercises` filters an empty catalogue until the
+route lands. The owner's decision (2026-12-25) is to defer rather than invent an upstream route or
+stand up a second catalogue store in this repo. Verified against the v1.4.7 source (the pinned
+`FROM` lines) and a live boot of that api:
+
+- **The api has no library route.** No `'METHOD /path'` key declared anywhere in the v1.4.7 `api/`
+  tree matches `exercis|catal|lib`, and `api/openapi.yaml` declares no such path. Booted, the api
+  answers `404 {"error":"not found"}` to `/api/exercises`, `/api/exercise-library`,
+  `/api/exercises/catalogue`, `/api/catalogue`, `/api/library` and `/api/library/catalogue`.
+- **`/api/shared` is not a catalogue.** It is the community shared-items library (`LIBRARY=on`,
+  session required), and `api/library/catalogue-hashes.json` is only a sha256 allowlist of the
+  built-in media — no ids, names, equipment or muscles.
+- **`/api/data` is not a catalogue either.** It is one user's state document (history); deriving
+  a catalogue from it would conflate a profile's data with the library.
+- **The catalogue is compiled frontend source.** `frontend/src/lib/exercises-data.js` — generated
+  by `scripts/catalogue/build.mjs` from `catalogue/` — exports `EXDB`, a JSON array of
+  `{id, n, bp, eq, tg, mg, sm[], img, gif, cat}`, statically imported by the app and bundled into
+  hashed chunks. The web image ships only the built SPA plus `exercise-media/` stills and clips;
+  there is no runtime fetch of any catalogue JSON, and the shape carries none of the
+  capability tags the route's contract needs.
+- **The only machine-readable surface is an MCP tool.** `searchExercises` (mcp image) answers
+  `{total, exercises:[{id, name, body_part, target, equipment, category}]}` — search-only, paged,
+  JSON-RPC at `/mcp`, authenticated by a user's `ogt_` token. A different shape, not a dump, and
+  reaching it would be new auth.
+
+The route is rebuilt after Amantux/openGym lands the library with its capability tags and the
+pinned images are bumped to a release that serves it. Until then the gateway answers `404` to
+`GET /ha/v1/exercises` (like any other unknown `/ha/v1` path) and the integration logs that fetch
+at debug and keeps its last good list (§9), so the summary — the integration's health signal — is
+unaffected.
 
 ## 8. Discovery
 
@@ -789,7 +829,10 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
   reauth flows, deletes the issue `homeassistant/config_entry_reauth_opengym_<entry_id>`,
   dismisses HA 2024.11's `config_entry_reconfigure` notification once no reauth flow remains,
   and reloads the entry when it is `LOADED`, `SETUP_RETRY` or `SETUP_ERROR`.
-- Polls `GET /ha/v1/summary` every 60 s.
+- Polls `GET /ha/v1/summary` every 60 s. Each refresh also fetches `GET /ha/v1/exercises` and
+  keeps the catalogue on the coordinator (`exercises`, library order). A catalogue failure is
+  not an update failure: it is logged and the previous list kept, because the summary is the
+  integration's health signal (the gateway route is not served yet, §7).
 - **Coach requests** (`coach_llm.py`, add-on entries only): a background task holds
   `POST /ha/v1/llm/poll` with the `ai_task` entities that can generate data, runs
   `ai_task.async_generate_data` (no `llm_api`, so the model gets no Home Assistant tools), at most
@@ -843,6 +886,15 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
   unit system. The integration always sends `date`, in HA's time zone.
   `opengym.get_summary` (`SupportsResponse.ONLY`). Both are callable by any HA user for any
   profile (HA does not isolate non-admin users; documented).
+- `opengym.list_exercises` (`SupportsResponse.ONLY`): optional `location` (id or exact name,
+  resolved case-insensitively exactly as `profile` is, refusing an unknown location with the
+  known names and an ambiguous one with the candidates) and optional `config_entry_id`. Returns
+  `{"location_id": str | null, "location_name": str | null, "exercises": [...]}`: the
+  coordinator's catalogue filtered with `inventory.available` and the entry's options — every
+  tag in an exercise's `requirements` must be carried by the equipment at that location — never
+  sorted, so library order is preserved. An omitted or null `location` means both ids are null
+  and the catalogue is returned unfiltered. Nothing is stored: the filtered list is computed on
+  every call from the stored options and the coordinator's catalogue.
 - Event `opengym_workout_completed` `{profile_id, profile_name, date, routine_name,
   duration_min}` fires when a profile's `last_workout` has a new id and is not older, by
   `(date, ended_at)`, than the stored one. A poll whose `last_workout` is null or not an object
@@ -860,6 +912,118 @@ manual flow unique id `"{host}:{port}"`. `hassio_confirm` placeholders are
 - Event `opengym_personal_record` `{profile_id, profile_name, date, routine_name, records}`
   fires right after `opengym_workout_completed`, for the same workout, when its
   `last_workout.records` holds at least one object (non-objects are dropped).
+- Event `opengym_location_entered` `{location_id, location_name, zone, entity_id}` fires when a
+  location's tracker enters that location's zone. HA sets a tracker's state to the zone's slug, so
+  a tracker is inside `zone.gym` exactly when its state is `gym`. `zone_watch.py` keeps one inside
+  flag per (location, tracker) pair, started from the tracker's state at setup, and fires on the
+  outside-to-inside edge only: nothing while the tracker stays inside (an attribute update inside
+  the zone is not an entry), and leaving re-arms the pair. A location without a `zone` or without a
+  `tracker` (§9.1) has no edge to watch and is skipped. The watcher only observes — it writes
+  nothing: the current location (§9.2) and any workout are untouched, and it calls no service. It
+  is registered per entry and rebuilt on an options reload.
+
+### 9.1 Inventory: locations and equipment
+
+The inventory lives in the config entry **options** (`entry.data` stays host/port/token):
+option `locations` and option `equipment` (`const.CONF_LOCATIONS` / `const.CONF_EQUIPMENT`), each
+a list of rows. `custom_components/opengym/inventory.py` owns the shape and the rules — it is
+pure (no Home Assistant imports), and `normalize_locations(raw)` / `normalize_equipment(raw,
+location_ids)` return the canonical rows as tuples or raise `InventoryError` with a message naming
+the fault: duplicate location id or name, duplicate equipment id, an equipment row pointing at an
+unknown location, a `kind` / `load_scheme` / `unit` outside the closed sets, an `increment` that is
+not a finite number > 0, and a duplicate equipment name within one location (that message carries
+both the location name and the equipment name). `location_ids` is the normalized locations as an
+id → name mapping (`inventory.locations_by_id`).
+
+```python
+location = {
+    "id": str, "name": str,
+    # The zone entity owns the geography: no coordinates and no radius are stored here.
+    "zone": "zone.<object>" or None,
+    "tracker": "device_tracker.<object>" or "person.<object>" or None,
+}
+equipment = {
+    "id": str, "location_id": str, "name": str,
+    "kind": "machine" | "cable" | "freeweight" | "bodyweight" | "cardio",
+    "load_scheme": "selectorized" | "plate_loaded" | "freeweight" | "bodyweight",
+    "unit": "kg" | "lb",
+    "increment": number > 0 (in `unit`),
+    "muscle_groups": [str], "capabilities": [str],   # the tags availability matches on
+}
+```
+
+- `id` and `name` are non-empty strings, trimmed on the way in; ids are unique across locations
+  and across equipment, location names are unique, and an equipment name is unique within its
+  location — the same name at two locations is allowed. Compared exactly, not case-folded.
+- The closed sets are `const.EQUIPMENT_KINDS`, `const.LOAD_SCHEMES` and `const.UNITS`; `kind`,
+  `load_scheme`, `unit` and capability tags are stored trimmed and lowercase, so a catalogue tag
+  matches whatever case the user typed in the options flow.
+- Missing `zone`, `tracker`, `muscle_groups` or `capabilities` normalize to `None` / `[]`.
+
+**Availability** `available(catalogue, location_id, equipment)`: an exercise is available at a
+location when **every** tag in its `requirements` list is carried by some equipment row at that
+location — the tags may come from different rows. An exercise with no `requirements` key, or an
+empty one, is always available. `catalogue` is the gateway's exercise list (`GET
+/ha/v1/exercises`, shape in §7 — not served yet, the pinned upstream has no library); the kept
+exercises are the same objects in catalogue order. `location_id is None` (no current location)
+returns the catalogue object itself: nothing is filtered and nothing is copied.
+
+**Editing the inventory.** `OpenGymConfigFlow.async_get_options_flow` returns
+`OpenGymOptionsFlow`, a menu with add location (name, optional `zone` entity, optional
+`device_tracker` / `person` tracker), add equipment (one of the stored locations, name, kind, load
+scheme, unit, increment, comma-separated muscle groups and capability tags), remove a location or
+an equipment row by name, and done. A location id is generated from its name (lowercased, runs of
+punctuation as one `_`) and a taken id is refused; equipment ids are generated the same way and
+suffixed (`bench_2`) when taken, since the same name at two locations is allowed. Every mutation
+normalizes both lists with the functions above before storing them, and an `InventoryError` is
+returned as the form's `base` error with that message — a duplicate equipment name therefore names
+its location and the equipment. Removing a location whose equipment still points at it is refused
+(no equipment is deleted implicitly). Values are written with
+`hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_LOCATIONS: ...,
+CONF_EQUIPMENT: ...})`, so the options store is the only copy: a reload reads the same rows back.
+
+**`opengym.set_inventory`** (`SupportsResponse.OPTIONAL`) replaces both lists in one write.
+`locations` and `equipment` are required lists of rows; the optional `config_entry_id` picks the
+entry exactly as `opengym.log_body_weight` does. Both lists are normalized first, and an
+`InventoryError` becomes a `ServiceValidationError` with the same message and nothing is written
+(the entry's options stay byte-identical). With a response request it returns the stored
+`locations` and `equipment`.
+
+### 9.2 The current location
+
+The current location is the entry's runtime context for location-scoped work, and it lives **only in
+Home Assistant**, on the coordinator: `OpenGymCoordinator.current_location_id` (a location id, or
+`None` for no current location). It is never written to the entry options and never sent to the
+gateway, and the integration stores no session. There is one writer,
+`location.async_set_current_location(coordinator, location_id)`: a non-null id is validated against the
+entry's `locations` option and an id that is not stored raises `InventoryError` with nothing changed;
+otherwise it sets the attribute and notifies the coordinator's listeners. `opengym.set_location` and
+the select entity both call it, and nothing else writes the attribute.
+
+**`opengym.set_location`** (`SupportsResponse.OPTIONAL`): optional `location` (a location id or its
+exact name, resolved exactly as `list_exercises` resolves it — exact id, else a unique
+case-insensitive name, refusing an unknown one with the known names and an ambiguous one with the
+candidates) and optional `config_entry_id`. An omitted or null `location` clears the current
+location. A refused call leaves the previous current location untouched. With a response request it
+returns `{"location_id": str | null, "location_name": str | null, "is_set": bool}`.
+
+**Select `Current location`** (one per entry): its options are the stored location names in option
+order plus `No location`, which clears. `async_select_option` calls the same writer, resolving the
+chosen name exactly as the service does. It stores the selected **id**, not the label, as restore
+state (`{"location_id": ...}`), so a renamed location comes back after a restart; a restored id that is
+no longer in the entry's `locations` is discarded and the select comes up on `No location`. A location
+stored under the name `No location` is shadowed in this one entity (the service still reaches it by
+id).
+
+**Sensor `Current location equipment`** (one per entry): its state is the number of equipment rows
+whose `location_id` is the current location (`0` when it has no equipment), or unknown when there is
+no current location or the stored one was removed. Attributes `location_id`, `location_name` and
+`equipment` (the equipment names in option order) always describe what was counted, with null / `[]`
+in the no-location case.
+
+Both entities belong to one device per config entry (identifiers `{(DOMAIN, entry_id)}`, model
+`Integration`), because the inventory and the current location are entry-scoped; profile sensors keep
+their per-profile devices.
 
 ## 10. Versions
 
@@ -910,3 +1074,23 @@ new copy.
 - **Uploads:** streamed (§6 step 6) rather than capping openGym's own limits. A cap would have
   applied to direct access too (it is the api's own setting). `ingress_stream` streams only
   `POST`, hence the method tunnel; it is ingress-only and limited to the one media route.
+- **Exercise availability is a subset rule, computed per call.** An exercise is available at a
+  location when every capability tag in its `requirements` is carried by some equipment the user
+  stored there — tags may come from different rows, an exercise without `requirements` is always
+  available, and no current location means the whole catalogue, unfiltered. Nothing is
+  precomputed or cached: `opengym.list_exercises` filters the coordinator's catalogue on every
+  call, so an inventory edit takes effect on the next call with no second index to go stale. The
+  catalogue and its tags are the library's vocabulary (Amantux/openGym, §7), never restated here.
+- **The Home Assistant zone entity owns the geography.** A location row keeps its `zone` and
+  `tracker` entity ids and nothing else — no coordinates, no radius. A copy would go stale the
+  moment someone edits the zone, and HA already answers "is this person there" from the
+  tracker's own state; `zone_watch` only compares that state with the zone's slug to fire
+  `opengym_location_entered`. The add-on is told about neither entity: it never learns where a
+  location is.
+- **The current location is Home Assistant state, not openGym's.** `opengym.set_location`, the
+  `select` and the equipment sensor only read and write the coordinator's `current_location_id`:
+  no options write, no gateway write, and a restart restores the id from the select's restore
+  data. A workout session does not carry it yet: `location_id` on a workout, per-equipment best
+  and last, and the `requirements` tags on the library's exercises ship in Amantux/openGym (§7)
+  and are only consumed here, so until that release this attribute is context for Home
+  Assistant-side automations only and this repository keeps no second session store.
