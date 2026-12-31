@@ -68,3 +68,55 @@ get_summary:
       selector:
         config_entry:
           integration: opengym
+
+set_inventory:
+  fields:
+    locations:
+      required: true
+      example:
+        - id: garage
+          name: Garage
+          zone: zone.garage
+          tracker: person.alex
+      selector:
+        object:
+    equipment:
+      required: true
+      example:
+        - id: bench
+          location_id: garage
+          name: Bench
+          kind: freeweight
+          load_scheme: plate_loaded
+          unit: kg
+          increment: 2.5
+          muscle_groups: [chest]
+          capabilities: [barbell, bench]
+      selector:
+        object:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: opengym
+
+list_exercises:
+  fields:
+    location:
+      example: Garage
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: opengym
+
+set_location:
+  fields:
+    location:
+      example: Garage
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: opengym

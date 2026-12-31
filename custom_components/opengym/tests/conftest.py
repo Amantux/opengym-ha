@@ -17,19 +17,18 @@ import pytest
 # pytest is pointed straight at this nested directory.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 
-# The autouse fixtures below need the Home Assistant harness (its fixtures and
-# its aiohttp mock). A bare `pytest` at the repo root runs without it, and then
-# test_const.py must still run — so define them only when the harness exists.
-# Root conftest.py explains the bare run.
-_HARNESS = importlib.util.find_spec("pytest_homeassistant_custom_component") is not None
+_HARNESS_INSTALLED = (
+    importlib.util.find_spec("pytest_homeassistant_custom_component") is not None
+)
 
 
-if _HARNESS:
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    """Load the custom `opengym` component in every test."""
+    yield
 
-    @pytest.fixture(autouse=True)
-    def auto_enable_custom_integrations(enable_custom_integrations):
-        """Load the custom `opengym` component in every test."""
-        yield
+
+if _HARNESS_INSTALLED:
 
     @pytest.fixture(autouse=True)
     def empty_calendar_by_default(aioclient_mock):
@@ -37,12 +36,20 @@ if _HARNESS:
 
         GET /ha/v1/training (the fast path for "Workout in progress") gets a 404
         the same way, as from an add-on too old to have it: the entry then waits
-        ten minutes and the summary alone drives the sensor.
+        ten minutes and the summary alone drives the sensor. GET /ha/v1/exercises
+        (the catalogue every refresh also fetches) answers an empty catalogue, as
+        the gateway does until the route lands (contract §7).
 
-        Every set-up entry's calendar entities fetch their window, which most tests
-        (config flow, services, ...) have nothing to say about. A test's own mock
-        still wins: this only answers what would otherwise be "No mock registered".
+        Every set-up entry's calendar entities fetch their window, and every
+        refresh fetches the catalogue, which most tests (config flow, services, ...)
+        have nothing to say about. A test's own mock still wins: this only answers
+        what would otherwise be "No mock registered".
         Sessions bind ``match_request`` when they are created, after this fixture.
+
+        Only defined with the harness installed: without it (the bare `pytest`
+        at the repo root, where the root conftest.py leaves only the pure
+        modules to run) there is no ``aioclient_mock``, and an autouse fixture
+        depending on it would fail every test at setup.
         """
         from pytest_homeassistant_custom_component.test_util.aiohttp import (
             AiohttpClientMockResponse,
@@ -55,9 +62,9 @@ if _HARNESS:
                 return await original(method, url, **kwargs)
             except AssertionError:
                 if method.lower() == "get" and "/ha/v1/training" in str(url):
-                    return AiohttpClientMockResponse(
-                        method, url, status=404, json={"error": "not found"}
-                    )
+                    return AiohttpClientMockResponse(method, url, status=404, json={"error": "not found"})
+                if method.lower() == "get" and "/ha/v1/exercises" in str(url):
+                    return AiohttpClientMockResponse(method, url, json={"exercises": []})
                 if method.lower() != "get" or "/ha/v1/calendar" not in str(url):
                     raise
                 return AiohttpClientMockResponse(method, url, json={"events": []})

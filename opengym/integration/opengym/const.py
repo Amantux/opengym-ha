@@ -25,6 +25,15 @@ CONF_COACH_BACKUP = "coach_backup"
 CONF_SHARED_PROFILES = "shared_profiles"
 CONF_SHARED_DEVICES = "shared_devices"
 CONF_SHARED_PINS = "shared_pins"
+# Inventory lives in the config entry options (docs/contract.md §9.1), never in
+# entry.data: `locations` and `equipment` are lists of the rows inventory.py
+# normalizes.
+CONF_LOCATIONS = "locations"
+CONF_EQUIPMENT = "equipment"
+
+# Closed sets a row's kind / load_scheme / unit must belong to (contract §9.1).
+EQUIPMENT_KINDS = frozenset({"machine", "cable", "freeweight", "bodyweight", "cardio"})
+LOAD_SCHEMES = frozenset({"selectorized", "plate_loaded", "freeweight", "bodyweight"})
 
 # The add-on's gateway port: ingress port and the integration's direct port.
 DEFAULT_PORT = 8099
@@ -43,6 +52,7 @@ PATH_LLM_POLL = "/ha/v1/llm/poll"
 PATH_LLM_RESULT = "/ha/v1/llm/result"
 PATH_CALENDAR = "/ha/v1/calendar"
 PATH_TRAINING = "/ha/v1/training"
+PATH_EXERCISES = "/ha/v1/exercises"
 
 EVENT_WORKOUT_COMPLETED = "opengym_workout_completed"
 EVENT_PERSONAL_RECORD = "opengym_personal_record"
@@ -51,8 +61,12 @@ SERVICE_LOG_BODY_WEIGHT = "log_body_weight"
 SERVICE_GET_SUMMARY = "get_summary"
 SERVICE_GET_GYMS = "get_gyms"
 SERVICE_SET_GYM = "set_gym"
+SERVICE_SET_INVENTORY = "set_inventory"
+SERVICE_LIST_EXERCISES = "list_exercises"
+SERVICE_SET_LOCATION = "set_location"
 
 ATTR_PROFILE = "profile"
+ATTR_LOCATION = "location"
 ATTR_WEIGHT = "weight"
 ATTR_UNIT = "unit"
 ATTR_DATE = "date"
@@ -61,3 +75,4 @@ ATTR_GYM = "gym"
 
 UNIT_KG = "kg"
 UNIT_LB = "lb"
+UNITS = frozenset({UNIT_KG, UNIT_LB})
