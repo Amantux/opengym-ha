@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -19,9 +19,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
 from homeassistant.util import dt as dt_util
 
-from .const import UNIT_LB
+from .const import CONF_EQUIPMENT, UNIT_LB
 from .coordinator import OpenGymConfigEntry, OpenGymCoordinator
-from .entity import OpenGymProfileEntity
+from .entity import OpenGymEntryEntity, OpenGymProfileEntity
+from .inventory import equipment_at
+from .location import current_location
 
 # A state, not a label: routine names are free text, so this sensor cannot be
 # an ENUM with translated states. Automations can use the rest_day attribute.
@@ -130,6 +132,7 @@ async def async_setup_entry(
 
     _add_new_profiles()
     entry.async_on_unload(coordinator.async_add_listener(_add_new_profiles))
+    async_add_entities([OpenGymLocationEquipmentSensor(coordinator)])
 
 
 class OpenGymSensor(OpenGymProfileEntity, SensorEntity):
@@ -159,3 +162,45 @@ class OpenGymSensor(OpenGymProfileEntity, SensorEntity):
         if self.entity_description.attrs_fn is None:
             return None
         return self.entity_description.attrs_fn(self.profile)
+
+
+LOCATION_EQUIPMENT_KEY = "current_location_equipment"
+
+
+class OpenGymLocationEquipmentSensor(OpenGymEntryEntity, SensorEntity):
+    """How many equipment rows the current location has (contract §9.2).
+
+    The state is unknown when no location is set or the stored one was removed;
+    ``location_id``, ``location_name`` and ``equipment`` always say what was
+    counted, so an automation can tell "no location" from "no equipment".
+    """
+
+    _attr_translation_key = LOCATION_EQUIPMENT_KEY
+    _attr_icon = "mdi:dumbbell"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: OpenGymCoordinator) -> None:
+        super().__init__(coordinator, LOCATION_EQUIPMENT_KEY)
+
+    @property
+    def native_value(self) -> int | None:
+        if current_location(self.coordinator) is None:
+            return None
+        return len(self._equipment())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        row = current_location(self.coordinator)
+        return {
+            "location_id": row["id"] if row else None,
+            "location_name": row["name"] if row else None,
+            "equipment": [equipment["name"] for equipment in self._equipment()],
+        }
+
+    def _equipment(self) -> list[Mapping[str, Any]]:
+        row = current_location(self.coordinator)
+        if row is None:
+            return []
+        return equipment_at(
+            self.coordinator.config_entry.options.get(CONF_EQUIPMENT, ()), row["id"]
+        )

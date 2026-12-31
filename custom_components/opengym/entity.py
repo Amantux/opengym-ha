@@ -11,6 +11,28 @@ from .const import DOMAIN
 from .coordinator import OpenGymCoordinator
 
 
+class OpenGymEntryEntity(CoordinatorEntity[OpenGymCoordinator]):
+    """An entity for the config entry itself (inventory and current location).
+
+    The inventory and the current location are entry-scoped, so these entities
+    live on one device per entry instead of on a profile's device.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: OpenGymCoordinator, key: str) -> None:
+        super().__init__(coordinator)
+        entry = coordinator.config_entry
+        self._attr_unique_id = f"{entry.entry_id}_{key}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title or "openGym",
+            manufacturer="openGym",
+            model="Integration",
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+
 class OpenGymProfileEntity(CoordinatorEntity[OpenGymCoordinator]):
     """An entity that reads one profile out of the coordinator's summary."""
 
