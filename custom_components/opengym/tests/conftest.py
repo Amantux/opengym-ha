@@ -7,6 +7,7 @@ root:  .venv-ha/bin/python -m pytest custom_components/opengym/tests -q -o async
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 
@@ -16,6 +17,10 @@ import pytest
 # pytest is pointed straight at this nested directory.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 
+_HARNESS_INSTALLED = (
+    importlib.util.find_spec("pytest_homeassistant_custom_component") is not None
+)
+
 
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
@@ -23,39 +28,46 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     yield
 
 
-@pytest.fixture(autouse=True)
-def empty_calendar_by_default(aioclient_mock):
-    """Answer GET /ha/v1/calendar with no events when a test registered no mock for it.
+if _HARNESS_INSTALLED:
 
-    GET /ha/v1/training (the fast path for "Workout in progress") gets a 404
-    the same way, as from an add-on too old to have it: the entry then waits
-    ten minutes and the summary alone drives the sensor.
+    @pytest.fixture(autouse=True)
+    def empty_calendar_by_default(aioclient_mock):
+        """Answer GET /ha/v1/calendar with no events when a test registered no mock for it.
 
-    Every set-up entry's calendar entities fetch their window, which most tests
-    (config flow, services, ...) have nothing to say about. A test's own mock
-    still wins: this only answers what would otherwise be "No mock registered".
-    Sessions bind ``match_request`` when they are created, after this fixture.
+        GET /ha/v1/training (the fast path for "Workout in progress") gets a 404
+        the same way, as from an add-on too old to have it: the entry then waits
+        ten minutes and the summary alone drives the sensor. GET /ha/v1/exercises
+        (the catalogue every refresh also fetches) answers an empty catalogue, as
+        the gateway does until the route lands (contract §7).
 
-    The harness-only import lives inside the wrapper, not at fixture level:
-    a bare pytest run (no pytest-homeassistant-custom-component installed)
-    sets this fixture up for the pure tests too, and the wrapper is the only
-    place that needs the class — see the root conftest.py.
-    """
-    original = aioclient_mock.match_request
+        Every set-up entry's calendar entities fetch their window, and every
+        refresh fetches the catalogue, which most tests (config flow, services, ...)
+        have nothing to say about. A test's own mock still wins: this only answers
+        what would otherwise be "No mock registered".
+        Sessions bind ``match_request`` when they are created, after this fixture.
 
-    async def match_request(method, url, **kwargs):
+        Only defined with the harness installed: without it (the bare `pytest`
+        at the repo root, where the root conftest.py leaves only the pure
+        modules to run) there is no ``aioclient_mock``, and an autouse fixture
+        depending on it would fail every test at setup.
+        """
         from pytest_homeassistant_custom_component.test_util.aiohttp import (
             AiohttpClientMockResponse,
         )
 
-        try:
-            return await original(method, url, **kwargs)
-        except AssertionError:
-            if method.lower() == "get" and "/ha/v1/training" in str(url):
-                return AiohttpClientMockResponse(method, url, status=404, json={"error": "not found"})
-            if method.lower() != "get" or "/ha/v1/calendar" not in str(url):
-                raise
-            return AiohttpClientMockResponse(method, url, json={"events": []})
+        original = aioclient_mock.match_request
 
-    aioclient_mock.match_request = match_request
-    yield
+        async def match_request(method, url, **kwargs):
+            try:
+                return await original(method, url, **kwargs)
+            except AssertionError:
+                if method.lower() == "get" and "/ha/v1/training" in str(url):
+                    return AiohttpClientMockResponse(method, url, status=404, json={"error": "not found"})
+                if method.lower() == "get" and "/ha/v1/exercises" in str(url):
+                    return AiohttpClientMockResponse(method, url, json={"exercises": []})
+                if method.lower() != "get" or "/ha/v1/calendar" not in str(url):
+                    raise
+                return AiohttpClientMockResponse(method, url, json={"events": []})
+
+        aioclient_mock.match_request = match_request
+        yield

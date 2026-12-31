@@ -14,8 +14,14 @@ from .coordinator import OpenGymClient, OpenGymConfigEntry, OpenGymCoordinator
 from .coach_llm import async_serve_coach
 from .services import async_setup_services
 from .training import async_watch_training
+from .zone_watch import async_setup_zone_watch
 
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.CALENDAR, Platform.SENSOR]
+PLATFORMS = [
+    Platform.BINARY_SENSOR,
+    Platform.CALENDAR,
+    Platform.SELECT,
+    Platform.SENSOR,
+]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
@@ -48,6 +54,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenGymConfigEntry) -> b
         entry.async_create_background_task(
             hass, async_serve_coach(hass, entry, client), "opengym_coach"
         )
+    # Zone entries belong to the entry's locations option, so a reload (e.g. an
+    # inventory change) unloads this listener and registers a fresh one.
+    entry.async_on_unload(async_setup_zone_watch(hass, entry))
     return True
 
 
