@@ -10,3 +10,15 @@ pytest-homeassistant-custom-component==0.13.371
 # habluetooth 10 dropped util.recover_adapter, which this harness patches.
 habluetooth==7.1.2
 bleak==3.0.2
+# Direct non-stdlib imports of the test suite, declared so no test-only
+# import leans on a package this file does not name (import audit 2026-12-26,
+# task t_33e00010: the suite imports these by name, directly or through the
+# integration modules it exercises). Versions are deliberately not restated:
+# the harness pin above governs them through homeassistant's own metadata,
+# and an unpinned line can never conflict with a harness bump.
+# pytest_homeassistant_custom_component is named above.
+homeassistant
+aiohttp
+voluptuous
+PyYAML
+pytest

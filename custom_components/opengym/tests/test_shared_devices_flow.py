@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
@@ -85,8 +87,14 @@ async def test_pin_set_keep_and_clear(hass, entry):
     hass.config_entries.async_update_entry(entry, options={CONF_SHARED_PROFILES: [ALEX["id"]]})
 
     def form(result) -> str:
-        """What the form itself carries: the schema, not the flow's random id."""
-        return str(result["data_schema"])
+        """What the form itself carries: the schema, not the flow's random id.
+
+        A selector's repr ends in its memory address, and an address's hex
+        digits can spell the PIN under test ("123" landed inside one); the
+        address is repr noise, not form content, so it is stripped before
+        the substring checks below.
+        """
+        return re.sub(r"0x[0-9a-f]+", "", str(result["data_schema"]))
 
     for bad in ("123", "123456789", "12a4", "١٢٣٤"):
         result = await _submit(hass, entry, "shared_pin", {"profile": ALEX["id"], "pin": bad})
